@@ -41,6 +41,7 @@ All of these are set in the game's own Options menu, on the added **Recomp** pag
 ### Graphics
 - **Resolution Scale** - 50% to 400% of the output's height.
 - **Upscaler** - Off, AMD FSR 1 or Intel XeSS, with **Performance**, **Balanced**, **Quality** and **Full** presets.
+- **HDR** - HDR output when Windows HDR is on for the display, with a brightness setting (100 to 400 nits).
 - **Field of View** - 70 to 120 degrees (the game's own is 80).
 - Shaders are compiled in the background.
 

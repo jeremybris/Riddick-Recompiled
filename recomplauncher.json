@@ -137,6 +137,21 @@
       "defaults": { "fov": "80" }
     },
     {
+      "id": "hdr", "label": "HDR", "group": "Graphics",
+      "help": "HDR output: the brightest parts of the picture are shown brighter. Needs Windows HDR switched on for the display and the Direct3D 12 or Vulkan renderer.",
+      "choices": [
+        { "label": "Off", "set": { "hdr": "false" } },
+        { "label": "On", "set": { "hdr": "true" } }
+      ],
+      "defaults": { "hdr": "false" }
+    },
+    {
+      "id": "hdr_brightness", "label": "HDR Brightness", "group": "Graphics",
+      "help": "How bright white is with HDR on, in nits.",
+      "slider": { "key": "hdr_brightness", "min": 100, "max": 400, "step": 50, "format": "%d" },
+      "defaults": { "hdr_brightness": "200" }
+    },
+    {
       "id": "skip_intro", "label": "Intro Videos", "group": "General",
       "help": "The logos when the game starts.",
       "choices": [

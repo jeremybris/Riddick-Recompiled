@@ -1,5 +1,6 @@
 #include "app/app.h"
 #include "gpu/backend.h"
+#include "gpu/shaders.h"
 #include "core/input.h"
 
 #include <algorithm>
@@ -70,7 +71,8 @@ const app::GameInfo app::kGame = {
     .options = {{"skip_intro", &g_skip_intro, nullptr}, {"widescreen", nullptr, &g_widescreen_setting},
                 {"async_shaders", &gpu::g_async_shaders, nullptr},
                 {"upscaler", nullptr, &gpu::g_upscaler},
-                {"upscale_preset", nullptr, &gpu::g_upscale_preset}, {"fov", nullptr, &g_fov}},                        // game settings kept in the settings file
+                {"upscale_preset", nullptr, &gpu::g_upscale_preset}, {"fov", nullptr, &g_fov},
+                {"hdr", &gpu::g_hdr, nullptr}, {"hdr_brightness", nullptr, &gpu::g_hdr_paper}},                        // game settings kept in the settings file
     .load = nullptr,                      // reads more from the settings file's toml::table
     .save = nullptr,                      // writes more into it
     .init = [] {

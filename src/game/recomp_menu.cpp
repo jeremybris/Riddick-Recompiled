@@ -24,6 +24,7 @@
 #include "app/app.h"
 #include "core/log.h"
 #include "gpu/backend.h"
+#include "gpu/shaders.h"
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 #include "xdk/hle.h"
@@ -177,6 +178,8 @@ struct Setting {
 
 constexpr int kFovLow = 70, kFovStep = 5, kFovSteps = 10;  // 70 to 120 degrees
 
+constexpr int kHdrLow = 100, kHdrStep = 50, kHdrSteps = 6;  // HDR white, in nits
+
 const Setting kSettings[] = {
     {"RECOMP_WIDESCREEN", "Widescreen", 1, "4:3", "16:9",
      [] { return int(g_widescreen_setting == 0 ? app::Widescreen() : g_widescreen_setting == 2); },
@@ -218,6 +221,12 @@ const Setting kSettings[] = {
     {"RECOMP_FOV", "Field of View", kFovSteps, "70", "120",
      [] { return (std::clamp(int(g_fov), kFovLow, kFovLow + kFovStep * kFovSteps) - kFovLow + kFovStep / 2) / kFovStep; },
      [](int v) { g_fov = uint32_t(kFovLow + kFovStep * std::clamp(v, 0, kFovSteps)); }, 1},
+    // HDR output (gpu::g_hdr): shown when Windows HDR is on for the display, the frame's brightest parts raised
+    {"RECOMP_HDR", "HDR", 1, "Off", "On", [] { return int(gpu::g_hdr); }, [](int v) { gpu::g_hdr = v != 0; }, 1},
+    // how bright white is with HDR on, in nits (gpu::g_hdr_paper)
+    {"RECOMP_HDRBRIGHT", "HDR Brightness", kHdrSteps, "100", "400",
+     [] { return (std::clamp(int(gpu::g_hdr_paper), kHdrLow, kHdrLow + kHdrStep * kHdrSteps) - kHdrLow + kHdrStep / 2) / kHdrStep; },
+     [](int v) { gpu::g_hdr_paper = uint32_t(kHdrLow + kHdrStep * std::clamp(v, 0, kHdrSteps)); }, 1},
 };
 
 // ---- the page ------------------------------------------------------------------------------------------------------
