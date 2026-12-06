@@ -162,7 +162,7 @@ bool Write(const Node& root, std::vector<uint8_t>& out) {
 // ---- the settings --------------------------------------------------------------------------------------------------
 // Each is an integer option of the game: 0..steps, read from and written to the host's settings
 constexpr uint32_t kFpsCaps[] = {30, 60, 120};
-constexpr uint32_t kScales[] = {50, 75, 100, 150, 200};
+constexpr uint32_t kScales[] = {50, 75, 100, 150, 200, 300, 400};
 
 struct Setting {
     const char* option;  // the name in the game's options registry
@@ -199,7 +199,7 @@ const Setting kSettings[] = {
          app::ApplyDisplay();
      }},
     // the height drawn at, in percent of the output's
-    {"RECOMP_RESSCALE", "Resolution Scale", 4, "50", "200",
+    {"RECOMP_RESSCALE", "Resolution Scale", 6, "50", "400",
      [] {
          int best = 0;
          for (int i = 1; i < int(std::size(kScales)); i++)
@@ -256,6 +256,18 @@ bool AddPage(Node& root) {
     button.Add("SCRIPT_PRESSED", "cg_submenu \"options_recomp\"");
     options->kids.insert(options->kids.begin() + (first - options->kids.data()), std::move(button));
 
+    // MainMenu_Real: its buttons stand on rows 5 to 15; "Quit Game" goes under them on row 17, with a bar of tiles
+    // below it, and runs the engine's own quit command (the demo's menu has the same button)
+    if (Node* menu = root.Find("WINDOW", "MainMenu_Real")) {
+        for (Node& k : menu->kids) {
+            if (k.name == "CELLROW17") k.value = Zeros();
+            if (k.name == "CELLROW18") k.value = bar_tiles;
+        }
+        Node& quit = Window(*menu, "CubeButton", "1, 17, 18, 1");
+        quit.Add("TEXT", "nc, Quit Game");
+        quit.Add("SCRIPT_PRESSED", "quit");
+    }
+
     // options_recomp and options_recomp2: options_game's frame (heading rows, plain tiles below) with a row pair per
     // setting from row 5; the first page ends in a button to the second
     for (int number = 0; number < 2; number++) {
@@ -265,7 +277,7 @@ bool AddPage(Node& root) {
         page.Set("ACCELLERATOR_1", "gui_cancel,,cg_prevmenu");
         page.Set("ACCELLERATOR_2", "gui_back,,cg_prevmenu");
         Window(page, "CubeText", "0, 2, 20, 2").Add("TEXT", "nc, Recomp");
-        int y = 5;
+        int y = number ? 5 : 4;  // the first page starts a row higher: its note takes two rows
         for (const Setting& s : kSettings) {
             if (s.page != number) continue;
             int cells = std::max(s.steps + 1, 3), x = 10 - cells / 2 - (cells & 1 ? 1 : 0);
@@ -282,6 +294,8 @@ bool AddPage(Node& root) {
             y += 2;
         }
         if (number == 0) {
+            // the note: the game lays out "Mode:", the host writes the settings in force after it (WriteNote)
+            Window(page, "CubeText", "0, 16, 20, 1").Add("TEXT", "s, Mode:");
             page.Set("CELLROW19", bar_tiles);
             Node& more = Window(page, "CubeButton", "1, 18, 18, 1");
             more.Add("TEXT", "nc, More");
@@ -352,6 +366,60 @@ uint32_t Virtual(X86Context& ctx, uint32_t object, uint32_t index, std::initiali
     return r;
 }
 
+// ---- the note under the first page's settings ----------------------------------------------------------------------
+// A CubeMenu holds its 20 by 20 tiles at +0x114, six bytes each. Text is laid onto them once, when the page is made,
+// a character at a time by 0x1BD740 (row in ecx, column in half tiles in eax; arguments: menu, character, tiny,
+// flags). The note is two rows of small text saying the settings in force, so the host writes it with the same
+// function: when the game has laid out the "Mode:" the page's file has there, and after every change of a setting.
+constexpr uint32_t kPutChar = 0x1BD740, kCells = 0x114, kCellSize = 6, kNoteRows = 2;
+
+struct Note {
+    uint32_t menu = 0, vtable = 0, row = 0, col = 0, tiny = 0, flags = 0;
+    uint16_t first = 0;                     // the glyph of the note's first character, while the page lives
+    uint8_t blank[kNoteRows * 20 * kCellSize]{};  // the note's rows before any text
+};
+Note g_note, g_seen;  // the note of the page that lives, and one whose first characters are being laid out
+int g_seen_chars = 0;
+bool g_writing = false;
+
+uint32_t NoteCell(const Note& n) { return n.menu + kCells + (n.row * 20 + n.col / 2) * kCellSize; }
+
+void WriteNote(X86Context& ctx) {
+    const Note& n = g_note;
+    // the page may be gone: its object and the note's first tile have to be as they were left
+    if (!n.menu || kernel::R32(n.menu) != n.vtable) return;
+    uint32_t cell = NoteCell(n);
+    if ((kernel::R16(cell) & 0xFF) != 2 || kernel::R16(cell + 2 + (n.col & 1) * 2) != n.first) return;
+
+    const app::Settings& set = app::Get();
+    const char* mode = set.display_mode == app::DisplayMode::Windowed     ? "Windowed"
+                       : set.display_mode == app::DisplayMode::Borderless ? "Windowed Fullscreen"
+                                                                          : "Fullscreen";
+    static const char* const kUpscalers[] = {"", "FSR", "XeSS"};
+    static const char* const kPresets[] = {"Performance", "Balanced", "Quality", "Full Size"};
+    char lines[kNoteRows][64];
+    std::snprintf(lines[0], sizeof(lines[0]), "Mode: %u%%, %s,", unsigned(set.render_percent), mode);
+    if (gpu::g_upscaler == 0)
+        std::snprintf(lines[1], sizeof(lines[1]), "Upscaler Off");
+    else
+        std::snprintf(lines[1], sizeof(lines[1]), "%s %s", kUpscalers[std::min<uint32_t>(gpu::g_upscaler, 2)],
+                      kPresets[std::min<uint32_t>(gpu::g_upscale_preset, 3)]);
+
+    std::memcpy(kernel::HostPtr(n.menu + kCells + n.row * 20 * kCellSize), n.blank, sizeof(n.blank));
+    X86Context kept = ctx;
+    g_writing = true;
+    for (uint32_t r = 0; r < kNoteRows; r++) {
+        for (uint32_t i = 0; lines[r][i] && n.col + i < 40; i++) {
+            ctx.ecx = n.row + r;
+            ctx.eax = n.col + i;
+            kernel::CallGuest(ctx, kPutChar, {n.menu, uint32_t(uint8_t(lines[r][i])), n.tiny, n.flags});
+        }
+    }
+    g_writing = false;
+    ctx = kept;
+    g_note.first = kernel::R16(cell + 2 + (n.col & 1) * 2);
+}
+
 uint32_t g_names[std::size(kSettings)];  // the option names in guest memory
 bool g_stepped = false;                   // the player stepped an option since the last sync
 
@@ -384,6 +452,7 @@ void Sync(X86Context& ctx, uint32_t self) {
     }
     g_stepped = false;
     if (changed) app::Save();
+    WriteNote(ctx);
 }
 
 }  // namespace
@@ -401,7 +470,12 @@ static bool FrameWaiting() {
     return r32(0x557A58) != 0 && int32_t(r32(0x53BFE4)) <= 1;
 }
 
+namespace xapi {
+extern bool g_dashboard_quits;  // sdk/runtime/xdk/xapi.cpp
+}
+
 void RiddickRecompMenuInit() {
+    xapi::g_dashboard_quits = true;  // the main menu's Quit Game runs the engine's quit, which leaves for the dashboard
     kernel::g_redirect_file = Redirect;
     d3d::g_frame_waiting = FrameWaiting;
 }
@@ -417,6 +491,41 @@ X86_FUNC(sub_001BC4A0) {
         if (key == kLeft || key == kRight) g_stepped = true;
     }
     __imp__sub_001BC4A0(ctx, base);
+}
+
+// The menus' character writer. The first page's note starts with a small "Mode:" from the page's file: once the game
+// has laid that out, the page it is on is known and the host writes the rest.
+X86_EXTERN_FUNC(__imp__sub_001BD740);
+X86_FUNC(sub_001BD740) {
+    static const char kMark[] = "Mode:";
+    bool whole = false;
+    if (!g_writing) {
+        uint32_t row = ctx.ecx, col = ctx.eax, menu = kernel::R32(ctx.esp + 4), ch = kernel::R32(ctx.esp + 8) & 0xFFFF;
+        uint32_t tiny = kernel::R32(ctx.esp + 0xC);
+        if (tiny && ch == uint32_t(kMark[0]) && menu && row + kNoteRows <= 20 && col < 40) {
+            g_seen.menu = menu;
+            g_seen.vtable = kernel::R32(menu);
+            g_seen.row = row;
+            g_seen.col = col;
+            g_seen.tiny = tiny;
+            g_seen.flags = kernel::R32(ctx.esp + 0x10) & 0xFF;
+            std::memcpy(g_seen.blank, kernel::HostPtr(menu + kCells + row * 20 * kCellSize), sizeof(g_seen.blank));
+            g_seen_chars = 1;
+        } else if (g_seen_chars && menu == g_seen.menu && row == g_seen.row && col == g_seen.col + g_seen_chars &&
+                   ch == uint32_t(kMark[g_seen_chars])) {
+            whole = ++g_seen_chars == int(sizeof(kMark) - 1);
+        } else {
+            g_seen_chars = 0;
+        }
+    }
+    __imp__sub_001BD740(ctx, base);
+    if (whole) {
+        g_seen_chars = 0;
+        g_note = g_seen;
+        g_note.first = kernel::R16(NoteCell(g_note) + 2 + (g_note.col & 1) * 2);
+        LOGI("recomp menu: note on menu %08X, row %u, column %u", g_note.menu, g_note.row, g_note.col);
+        WriteNote(ctx);
+    }
 }
 
 // option_update: the engine applies its options, then the host its own

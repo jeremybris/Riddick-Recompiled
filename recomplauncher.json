@@ -103,7 +103,9 @@
         { "label": "75%", "set": { "render_percent": "75" } },
         { "label": "100%", "set": { "render_percent": "100" } },
         { "label": "150%", "set": { "render_percent": "150" } },
-        { "label": "200%", "set": { "render_percent": "200" } }
+        { "label": "200%", "set": { "render_percent": "200" } },
+        { "label": "300%", "set": { "render_percent": "300" } },
+        { "label": "400%", "set": { "render_percent": "400" } }
       ],
       "defaults": { "render_percent": "100" }
     },

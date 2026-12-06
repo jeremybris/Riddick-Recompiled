@@ -157,10 +157,19 @@ HLE_STDCALL(XInputSetState, 2) {
     return 997;  // ERROR_IO_PENDING, already complete
 }
 
+// local change (Riddick port): a title whose own quit goes back to the dashboard (no image named) ends the program
+namespace xapi {
+bool g_dashboard_quits = false;
+}
+
 // A recompiled image launches through the XAPI, then a process restart into its executable; any other
 // (the dashboard, updates) is refused and the title stays in its menu.
 X86_EXTERN_FUNC(GUEST_ORIG(XLaunchNewImageA));
 X86_FUNC(GUEST(XLaunchNewImageA)) {
+    if (xapi::g_dashboard_quits && !R32(ctx.esp + 4)) {
+        LOGR("xapi: the title quits to the dashboard, closing");
+        kernel::Shutdown(0);
+    }
     std::string path = ReadCString(R32(ctx.esp + 4));
     if (ImageExe(path)) {
         GUEST_ORIG(XLaunchNewImageA)(ctx, base);

@@ -33,13 +33,13 @@ All of these are set in the game's own Options menu, on the added **Recomp** pag
 
 ### Display
 - **Widescreen** - 4:3 or 16:9.
-- **Display Mode** - windowed, borderless or exclusive fullscreen.
+- **Display Mode** - windowed, borderless fullscreen or exclusive fullscreen.
 - **Framerate Cap** - 30, 60 or 120, with frame pacing.
 - **VSync**
 - **HDR10** output on HDR displays.
 
 ### Graphics
-- **Resolution Scale** - 50% to 200% of the output's height.
+- **Resolution Scale** - 50% to 400% of the output's height.
 - **Upscaler** - Off, AMD FSR 1 or Intel XeSS, with **Performance**, **Balanced**, **Quality** and **Full** presets.
 - **Field of View** - 70 to 120 degrees (the game's own is 80).
 - Shaders are compiled in the background.
