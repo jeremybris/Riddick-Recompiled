@@ -312,7 +312,7 @@ void MakeMenus() {
         return;
     }
     std::error_code ec;
-    std::filesystem::path dir = app::ExeDir() / "recomp";
+    std::filesystem::path dir = app::CacheDir() / "recomp";
     std::filesystem::create_directories(dir, ec);
     std::filesystem::path path = dir / "CubeWnd.xcr";
     std::ofstream f(path, std::ios::binary | std::ios::trunc);

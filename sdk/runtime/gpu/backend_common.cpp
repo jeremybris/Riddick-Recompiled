@@ -820,7 +820,7 @@ void StartCapture(CaptureLog& cap) {
     char stamp[32];
     snprintf(stamp, sizeof(stamp), "%02u%02u%02u", tm.wHour, tm.wMinute, tm.wSecond);
     std::error_code ec;
-    cap.dir = std::filesystem::weakly_canonical(app::ExeDir() / diag::CaptureDir() / stamp, ec);
+    cap.dir = std::filesystem::weakly_canonical(app::DataDir() / diag::CaptureDir() / stamp, ec);
     std::filesystem::create_directories(cap.dir, ec);
     cap.file = _wfopen((cap.dir / "frame.txt").c_str(), L"w");
     cap.i = cap.rt = 0;

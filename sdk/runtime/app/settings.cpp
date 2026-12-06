@@ -38,7 +38,7 @@ Renderer ParseRenderer(const toml::table& t, Renderer fallback) {
     return fallback;
 }
 
-std::filesystem::path File() { return ExeDir() / kGame.settings; }
+std::filesystem::path File() { return DataDir() / kGame.settings; }
 
 }  // namespace
 

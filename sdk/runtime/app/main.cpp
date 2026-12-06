@@ -57,7 +57,7 @@ LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
         }
         kernel::LogGuestStack(*t->ctx, 256);
     }
-    auto dir = ExeDir() / "CrashDumps";
+    auto dir = DataDir() / "CrashDumps";
     CreateDirectoryW(dir.c_str(), nullptr);
     SYSTEMTIME t;
     GetLocalTime(&t);
@@ -217,6 +217,52 @@ std::filesystem::path ExeDir() {
     return std::filesystem::path(p).parent_path();
 }
 
+std::wstring Arg(const wchar_t* name) {
+    size_t n = std::wcslen(name);
+    for (int i = 1; i < __argc; i++) {
+        const wchar_t* a = __wargv[i];
+        if (std::wcsncmp(a, name, n) != 0) continue;
+        if (a[n] == L'=') return a + n + 1;
+        if (!a[n] && i + 1 < __argc) return __wargv[i + 1];
+    }
+    return {};
+}
+
+bool Flag(const wchar_t* name) {
+    for (int i = 1; i < __argc; i++)
+        if (!std::wcscmp(__wargv[i], name)) return true;
+    return false;
+}
+
+namespace {
+const std::filesystem::path& MovedData() {
+    static const std::filesystem::path dir = [] {
+        std::filesystem::path p = Arg(L"--data");
+        if (p.empty())
+            if (const wchar_t* env = _wgetenv(L"RECOMPLAUNCHER_DATA"); env && *env) p = env;
+        std::error_code ec;
+        if (!p.empty()) std::filesystem::create_directories(p, ec);
+        return p;
+    }();
+    return dir;
+}
+}  // namespace
+
+bool DataMoved() { return !MovedData().empty(); }
+std::filesystem::path DataDir() { return DataMoved() ? MovedData() : ExeDir(); }
+std::filesystem::path CacheDir() { return DataMoved() ? MovedData() / "cache" : ExeDir(); }
+
+void Print(const std::wstring& line) {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE) return;
+    int n = WideCharToMultiByte(CP_UTF8, 0, line.data(), int(line.size()), nullptr, 0, nullptr, nullptr);
+    std::string text(size_t(n), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, line.data(), int(line.size()), text.data(), n, nullptr, nullptr);
+    text += "\n";
+    DWORD written;
+    WriteFile(out, text.data(), DWORD(text.size()), &written, nullptr);
+}
+
 int Instance() {
     static const int n = [] {
         const wchar_t* p = std::wcsstr(GetCommandLineW(), L"--instance");
@@ -299,7 +345,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     bool relaunched = std::wcsstr(GetCommandLineW(), L"--relaunched") != nullptr;
     std::string log = app::kGame.log;
     if (app::Instance() > 1) log += "-" + std::to_string(app::Instance());
-    logx::Init((app::ExeDir() / "logs").string(), log, relaunched);
+    logx::Init((app::DataDir() / "logs").string(), log, relaunched);
     app::Load();
     if (app::kGame.init) app::kGame.init();
     if (relaunched && !logx::kVerbose) LOGR("Relaunched: %s", IMAGE_XBE);
@@ -307,6 +353,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
 
     app::GameFiles game;
     if (!app::FindGame(game)) return 1;
+    // a launcher's setup step: the game's code is built with no window, progress on the standard output
+    if (app::Flag(L"--prepare")) return app::PrepareGameCodeQuiet(game) ? 0 : 1;
     if (!app::PrepareGameCode(game)) return 1;
 
     bool splash = app::OpenSplash(), handover = app::StartHandover();
@@ -342,7 +390,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
     std::wstring hdd = app::Instance() > 1 ? L"hdd" + std::to_wstring(app::Instance()) : L"hdd";
     if (app::Instance())
         SetWindowTextW(app::g_hwnd, (std::wstring(app::kGame.title) + L" [" + std::to_wstring(app::Instance()) + L"]").c_str());
-    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::ExeDir() / hdd).string())) {
+    if (!kernel::Boot(std::move(game.xbe), IMAGE_XBE, game.dir.string(), (app::DataDir() / hdd).string())) {
         MessageBoxW(app::g_hwnd, L"The game failed to start, see the log in the logs folder.", app::kGame.short_title,
                     MB_ICONERROR);
         return 1;

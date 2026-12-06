@@ -9,6 +9,7 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <cstring>
 #include <cwctype>
 #include <fstream>
 #include <string_view>
@@ -27,8 +28,13 @@ namespace {
 
 namespace fs = std::filesystem;
 
-// assets beside the exe or in any folder above it (the build output)
+// assets beside the exe or in any folder above it (the build output); --game <path> names the game instead, its
+// folder or its disc image
 fs::path FindAssets() {
+    if (fs::path given = Arg(L"--game"); !given.empty()) {
+        std::error_code ec;
+        return fs::is_directory(given, ec) ? given : given.parent_path();
+    }
     auto dir = ExeDir();
     std::error_code ec;
     for (int i = 0; i < 6; i++) {
@@ -74,7 +80,10 @@ bool FindGame(GameFiles& game) {
     fs::path assets = FindAssets();
     std::vector<fs::path> isos;
     std::error_code ec;
-    if (!assets.empty())
+    fs::path given = Arg(L"--game");
+    bool quiet = Flag(L"--prepare");  // a launcher's setup step: nothing is shown or asked
+    if (!given.empty() && fs::is_regular_file(given, ec)) isos.push_back(given);
+    else if (!assets.empty())
         for (auto& e : fs::directory_iterator(assets, ec)) {
             std::wstring ext = e.path().extension().wstring();
             std::transform(ext.begin(), ext.end(), ext.begin(), [](wchar_t c) { return wchar_t(std::towlower(c)); });
@@ -120,7 +129,12 @@ bool FindGame(GameFiles& game) {
     }
 
     if (other_name.empty()) {
-        MessageBoxW(nullptr, kGame.missing, kGame.short_title, MB_ICONERROR);
+        if (quiet) Print(L"wrong-input game This is not the game: no " + std::wstring(IMAGE_XBE, IMAGE_XBE + std::strlen(IMAGE_XBE)) + L" was found in it. Pick the game's disc image (.iso) or its extracted folder.");
+        else MessageBoxW(nullptr, kGame.missing, kGame.short_title, MB_ICONERROR);
+        return false;
+    }
+    if (quiet) {
+        Print(L"wrong-input game " + other_name.filename().wstring() + L" is a different release of the game than this port was made from.");
         return false;
     }
     std::wstring text = other_name.filename().wstring() +
