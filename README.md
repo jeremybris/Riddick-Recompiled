@@ -2,6 +2,8 @@
 
 An unofficial native PC port of the original Xbox version of The Chronicles of Riddick: Escape from Butcher Bay (USA), with extended graphics options and other enhancements.
 
+<a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
+
 This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) tool.
 
 > [!NOTE]
@@ -12,6 +14,16 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 - Put your game files in the `assets` folder. This can be an ISO, or the extracted data files.
 - Run `Riddick.exe`. The first start compiles the game's code for your PC, this only happens once.
 - Recomp settings can be adjusted in `settings.toml` beside the exe.
+
+### RecompLauncher
+The release carries a `recomplauncher.json`, so [RecompLauncher](https://recomplauncher.com) can set the game up from your
+copy, build its code, show these settings on the game's page and back up your saves. Started by the launcher, the game
+keeps everything it writes (settings, saves, logs, caches and its built code) in the launcher's data folder instead of
+beside the exe. The same works by hand:
+
+- `--game <path>` - the game's disc image (.iso) or extracted folder, instead of the `assets` folder.
+- `--data <folder>` - where the game writes, instead of beside the exe.
+- `--prepare` - builds the game's code with no window, printing its progress, and exits.
 
 ## Features
 
