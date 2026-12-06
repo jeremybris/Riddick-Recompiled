@@ -1,0 +1,83 @@
+# The Chronicles of Riddick: Escape from Butcher Bay - XBE Recomp
+
+An unofficial native PC port of the original Xbox version of The Chronicles of Riddick: Escape from Butcher Bay (USA), with extended graphics options and other enhancements.
+
+This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp) tool.
+
+> [!NOTE]
+> This project does not include any game assets. You must provide the files from your own legally acquired copy of the game to install or build.
+
+## Installation
+
+- Put your game files in the `assets` folder. This can be an ISO, or the extracted data files.
+- Run `Riddick.exe`. The first start compiles the game's code for your PC, this only happens once.
+- Recomp settings can be adjusted in `settings.toml` beside the exe.
+
+## Features
+
+All of these are set in the game's own Options menu, on the added **Recomp** pages, and kept in `settings.toml`.
+
+![The Recomp page](recomp-menu.png)
+
+### Display
+- **Widescreen** - 4:3 or 16:9.
+- **Display Mode** - windowed, borderless or exclusive fullscreen.
+- **Framerate Cap** - 30, 60 or 120, with frame pacing.
+- **VSync**
+- **HDR10** output on HDR displays.
+
+### Graphics
+- **Resolution Scale** - 50% to 200% of the output's height.
+- **Upscaler** - Off, AMD FSR 1 or Intel XeSS, with **Performance**, **Balanced**, **Quality** and **Full** presets.
+- **Field of View** - 70 to 120 degrees (the game's own is 80).
+- Shaders are compiled in the background.
+
+![Field of view 110](fov-110.png)
+
+### Controller
+Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble. The keyboard also works as a controller
+(see `src/common/pad_input.cpp` for the keys).
+
+### General
+- **Skip Intro Videos**
+
+### Miscellaneous
+- **Boot Splash** - Place a `splash.png` (or `.bmp`) beside the exe to display a splash screen at launch.
+
+## System Requirements
+
+### Minimum
+- **OS**
+  - Windows 10 64-bit
+- **GPU** with support for Direct3D 12, Direct3D 11 or Vulkan 1.3
+
+## Building
+
+### 1. Clone the Repository
+Clone this repository using [Git](https://git-scm.com/).
+
+### 2. Add the Required Game Files
+Place your extracted game data files in the `assets` folder. `default.xbe` must be there, with the game's folders beside it.
+
+### 3. Install Dependencies
+Install Visual Studio 2022 with **Desktop development with C++**, **C++ Clang tools for Windows** and **C++ CMake tools for Windows** (`build.bat` offers to add the last two).
+
+### 4. Intel XeSS (optional)
+To build with the XeSS upscaler, download the [XeSS SDK](https://github.com/intel/xess/releases) and unpack it to
+`third_party/xess` (so that `third_party/xess/inc/xess/xess_d3d12.h` exists). Without it the port builds with FSR only.
+
+### 5. Build the Project
+Run `build.bat`. The first build recompiles the game and takes a while. The exe is written to `out\build\release`.
+
+## Layout
+- `src/` - this port's code: game settings, the Recomp menu pages, input and function overrides.
+- `config/game.toml` - the recompiler's configuration for this game.
+- `sdk/` - a copy of Xbox XBE Recomp (MIT, see `sdk/LICENSE`) with this port's changes to the renderer: the FSR and XeSS
+  passes, frame pacing and background shader compilation.
+- `tools/` - build and test scripts.
+
+## Credits
+
+- [Xbox XBE Recomp](https://github.com/TGP482/XboxXBE-Recomp), the recompiler and runtime this is built on.
+- [XenonRecomp](https://github.com/hedge-dev/XenonRecomp) for the overridable function layout and instruction hooks.
+- [Zydis](https://github.com/zyantific/zydis) for decoding x86 instructions, [toml++](https://github.com/marzer/tomlplusplus) for the configs, [Dear ImGui](https://github.com/ocornut/imgui) for the settings overlay and [SDL](https://github.com/libsdl-org/SDL) for the window, input and controllers.
