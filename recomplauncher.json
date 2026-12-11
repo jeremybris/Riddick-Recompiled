@@ -12,7 +12,10 @@
         { "type": "file", "extensions": ["iso"] },
         { "type": "folder" }
       ],
-      "check": { "xdvdfs": "default.xbe", "file": "default.xbe" }
+      "check": { "xdvdfs": "default.xbe", "file": "default.xbe" },
+      "dumps": [
+        { "name": "USA (trimmed xiso)", "size": 3409313792, "crc32": "eba522ab" }
+      ]
     }
   ],
   "start": {
