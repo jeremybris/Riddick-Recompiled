@@ -1282,8 +1282,20 @@ BUFFER(GetStatus, 2) {
     W32(a[1], (v.playing ? 1u : 0u) | (v.playing && v.looping ? 4u : 0u));  // DSBSTATUS_PLAYING, DSBSTATUS_LOOPING
     return 0;
 }
+// The play cursor is always inside the buffer. The mixer wraps a looping buffer's position when it next mixes it, so
+// between two blocks of output the position can stand at the end of the region or past it: the cursor is where the
+// mixer will put it. A title that keeps its own running count of played bytes from the cursor (Riddick's stream
+// refill does) never ends its catching up when the cursor is the buffer's size.
+uint32_t PlayCursor(const Voice& v) {
+    double pos = v.pos;
+    uint32_t start = v.looping ? FramesOf(v, v.loop_start) : 0;
+    uint32_t end = FramesOf(v, v.looping ? v.loop_start + v.loop_len : v.play_len);
+    if (uint32_t(pos) >= end) pos = v.looping && end > start ? start + std::fmod(pos - start, double(end - start)) : 0.0;
+    uint32_t p = BytesOf(v, uint32_t(pos));
+    return p < v.play_len ? p : 0;
+}
 BUFFER(GetCurrentPosition, 3) {
-    uint32_t p = BytesOf(v, uint32_t(v.pos));
+    uint32_t p = PlayCursor(v);
     if (a[1]) W32(a[1], p);
     if (a[2]) W32(a[2], v.play_len ? (p + BytesOf(v, 64 * 4)) % v.play_len : 0);
     return 0;
