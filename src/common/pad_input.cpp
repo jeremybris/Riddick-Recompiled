@@ -12,7 +12,9 @@
 // Script: set RIDDICK_INPUT_SCRIPT to a text file of lines "<from seconds> <to seconds> <NAME>", times counted from the
 // first poll, or from RIDDICK_INPUT_T0 (Unix time in milliseconds) when that is set. Names: UP DOWN LEFT RIGHT START BACK LTHUMB RTHUMB A B X Y BLACK WHITE LT RT LS_UP LS_DOWN LS_LEFT
 // LS_RIGHT RS_UP RS_DOWN RS_LEFT RS_RIGHT. Lines starting with # are skipped. The script works without the window focus.
+#ifdef _WIN32
 #include <windows.h>
+#endif
 
 #include <chrono>
 #include <cstdio>
@@ -23,6 +25,9 @@
 
 #include "core/input.h"
 #include "core/log.h"
+#ifndef _WIN32
+#include "app/app.h"
+#endif
 
 namespace {
 
@@ -84,6 +89,7 @@ void LoadScript() {
     LOGR("input script: %zu steps from %s", g_script.size(), path);
 }
 
+#ifdef _WIN32
 bool Key(int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; }
 
 bool Focused() {
@@ -91,6 +97,14 @@ bool Focused() {
     HWND fg = GetForegroundWindow();
     return fg && GetWindowThreadProcessId(fg, &pid) && pid == GetCurrentProcessId();
 }
+#else
+// Linux: the runtime's window keeps the keys by their Windows codes, and holds none without the keyboard focus
+enum { VK_BACK = 0x08, VK_RETURN = 0x0D, VK_SPACE = 0x20, VK_LEFT = 0x25, VK_UP = 0x26, VK_RIGHT = 0x27, VK_DOWN = 0x28 };
+
+bool Key(int vk) { return app::KeyHeld(vk); }
+
+bool Focused() { return true; }
+#endif
 
 int16_t Axis(int dir, int16_t current) { return dir > 0 ? 32767 : dir < 0 ? -32768 : current; }
 

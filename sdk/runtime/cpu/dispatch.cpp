@@ -1,3 +1,4 @@
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -5,6 +6,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <dlfcn.h>
+#include <signal.h>
+#endif
 
 #include <atomic>
 #include <chrono>
@@ -20,6 +25,7 @@
 #include "kernel/kernel.h"
 #include "xdk/hle.h"
 
+#ifdef _WIN32
 #include <intrin.h>
 
 // the C runtime functions the game code DLL calls, passed on to the DLLs that have them
@@ -40,6 +46,7 @@
 #pragma comment(linker, "/EXPORT:exp2=ucrtbase.exp2")
 #pragma comment(linker, "/EXPORT:ldexp=ucrtbase.ldexp")
 #pragma comment(linker, "/EXPORT:frexp=ucrtbase.frexp")
+#endif  // Linux: the game code library finds these in libc and libm itself
 
 namespace {
 
@@ -67,16 +74,31 @@ namespace dispatch {
 
 // the game code DLL and its tables; data comes by name, as the delay loaded imports carry only functions
 bool Load(const std::filesystem::path& dll) {
+#ifdef _WIN32
     HMODULE m = LoadLibraryW(dll.c_str());
     if (!m) return false;
-    g_mappings = reinterpret_cast<const X86FuncMapping*>(GetProcAddress(m, "X86FuncMappings"));
-    g_continuations = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86Continuations"));
-    auto* lo = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86CodeBase"));
-    auto* hi = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86CodeEnd"));
-    auto* entry = reinterpret_cast<const uint32_t*>(GetProcAddress(m, "X86EntryPoint"));
+    auto find = [m](const char* name) -> const void* { return reinterpret_cast<const void*>(GetProcAddress(m, name)); };
+#else
+    // <exe>.so. A name with no folder would be searched for in the system's library folders, so the path is made whole.
+    // RTLD_GLOBAL: the executable's own calls into the library bind lazily, through the global scope.
+    std::error_code ec;
+    std::filesystem::path whole = std::filesystem::absolute(dll, ec);
+    void* m = dlopen((ec ? dll : whole).c_str(), RTLD_NOW | RTLD_GLOBAL);
+    if (!m) {
+        const char* why = dlerror();
+        LOGE("dispatch: cannot load %s: %s", dll.string().c_str(), why ? why : "?");
+        return false;
+    }
+    auto find = [m](const char* name) -> const void* { return dlsym(m, name); };
+#endif
+    g_mappings = static_cast<const X86FuncMapping*>(find("X86FuncMappings"));
+    g_continuations = static_cast<const uint32_t*>(find("X86Continuations"));
+    auto* lo = static_cast<const uint32_t*>(find("X86CodeBase"));
+    auto* hi = static_cast<const uint32_t*>(find("X86CodeEnd"));
+    auto* entry = static_cast<const uint32_t*>(find("X86EntryPoint"));
     if (!g_mappings || !g_continuations || !lo || !hi || !entry) return false;
 #ifdef IMAGE_NAMED
-    auto* symbols = reinterpret_cast<const X86Symbol*>(GetProcAddress(m, "X86Symbols"));
+    auto* symbols = static_cast<const X86Symbol*>(find("X86Symbols"));
     if (!symbols) return false;
     hle::ResolveSymbols(symbols);
 #endif
@@ -250,7 +272,11 @@ void x86_trap(X86Context& ctx, uint32_t va, const char* what) {
     LOGE("guest trap at %08X: %s", va, what);
     kernel::LogGuestStack(ctx, 64);
     logx::Flush();
+#ifdef _WIN32
     __debugbreak();
+#else
+    raise(SIGTRAP);  // stops in a debugger; without one the signal ends the process here, as the abort would
+#endif
     std::abort();
 }
 

@@ -1,5 +1,7 @@
 #pragma once
-// Vulkan through vulkan-1.dll, loaded at run time: a PC without it still starts on Direct3D
+// Vulkan through vulkan-1.dll, loaded at run time: a PC without it still starts on Direct3D.
+// Linux: through libvulkan.so.1, the window's surface made by SDL
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -7,11 +9,14 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 #ifndef VK_NO_PROTOTYPES
 #define VK_NO_PROTOTYPES
 #endif
 #include <vulkan/vulkan.h>
+#ifdef _WIN32
 #include <vulkan/vulkan_win32.h>
+#endif
 
 namespace gpu {
 
@@ -19,6 +24,13 @@ namespace gpu {
     X(vkCreateInstance)                     \
     X(vkEnumerateInstanceExtensionProperties) \
     X(vkEnumerateInstanceVersion)
+
+// the window's surface: Windows makes it here, on Linux SDL does
+#ifdef _WIN32
+#define VK_PLATFORM_INSTANCE_FUNCTIONS(X) X(vkCreateWin32SurfaceKHR)
+#else
+#define VK_PLATFORM_INSTANCE_FUNCTIONS(X)
+#endif
 
 #define VK_INSTANCE_FUNCTIONS(X)                   \
     X(vkDestroyInstance)                           \
@@ -32,7 +44,7 @@ namespace gpu {
     X(vkEnumerateDeviceExtensionProperties)        \
     X(vkCreateDevice)                              \
     X(vkGetDeviceProcAddr)                         \
-    X(vkCreateWin32SurfaceKHR)                     \
+    VK_PLATFORM_INSTANCE_FUNCTIONS(X)              \
     X(vkDestroySurfaceKHR)                         \
     X(vkGetPhysicalDeviceSurfaceSupportKHR)        \
     X(vkGetPhysicalDeviceSurfaceCapabilitiesKHR)   \
@@ -119,7 +131,7 @@ VK_INSTANCE_FUNCTIONS(VK_DECLARE_FUNCTION)
 VK_DEVICE_FUNCTIONS(VK_DECLARE_FUNCTION)
 #undef VK_DECLARE_FUNCTION
 
-// vulkan-1.dll and the functions before an instance; false when the PC has no Vulkan
+// vulkan-1.dll (libvulkan.so.1) and the functions before an instance; false when the PC has no Vulkan
 bool LoadVulkan();
 void LoadInstanceFunctions(VkInstance instance);
 // the name of the first function the driver lacks, null when it has them all

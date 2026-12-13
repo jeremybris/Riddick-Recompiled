@@ -1,17 +1,22 @@
 #include "gpu/backend_common.h"
 
+#ifdef _WIN32
 #include <d3d12.h>
 #include <wrl/client.h>
+#endif
 
 #include <algorithm>
 #include <cmath>
 #include <cstring>
+#include <ctime>
 #include <cwchar>
 #include <vector>
 
 #include "app/app.h"
 #include "core/log.h"
-#include "gpu/ext.h"
+#ifdef _WIN32
+#include "gpu/ext.h"  // the Direct3D 12 renderer's
+#endif
 #include "kernel/kernel.h"
 #include "kernel/memory.h"
 
@@ -19,7 +24,9 @@ namespace gpu {
 
 namespace {
 
+#ifdef _WIN32
 constexpr float kSdrWhiteUnit = 0.08f;  // Windows' SDR white level: 1000 is 80 nits
+#endif
 
 constexpr uint32_t kFmtD16 = 0x2C;     // D3DFMT_D16
 constexpr uint32_t kFmtLinD16 = 0x30;  // D3DFMT_LIN_D16
@@ -800,12 +807,21 @@ void CaptureInputs(CaptureLog& cap, const State& s, const Assembled& a, const Dr
     }
 }
 
+// a capture's file: the path is wide on Windows, UTF-8 on Linux
+FILE* OpenCaptureFile(const std::filesystem::path& path, bool binary) {
+#ifdef _WIN32
+    return _wfopen(path.c_str(), binary ? L"wb" : L"w");
+#else
+    return fopen(path.c_str(), binary ? "wb" : "w");
+#endif
+}
+
 // each shader once, as translated
 void CaptureShader(CaptureLog& cap, const char* kind, uint64_t key, const std::string& src) {
     if (!cap.shaders.insert(key).second) return;
     char name[48];
     snprintf(name, sizeof(name), "%s_%016llX.hlsl", kind, (unsigned long long)key);
-    if (FILE* f = _wfopen((cap.dir / name).c_str(), L"w")) {
+    if (FILE* f = OpenCaptureFile(cap.dir / name, false)) {
         fwrite(src.data(), 1, src.size(), f);
         fclose(f);
     }
@@ -815,14 +831,21 @@ void CaptureShader(CaptureLog& cap, const char* kind, uint64_t key, const std::s
 }  // namespace
 
 void StartCapture(CaptureLog& cap) {
+    char stamp[32];
+#ifdef _WIN32
     SYSTEMTIME tm;
     GetLocalTime(&tm);
-    char stamp[32];
     snprintf(stamp, sizeof(stamp), "%02u%02u%02u", tm.wHour, tm.wMinute, tm.wSecond);
+#else
+    std::time_t now = std::time(nullptr);
+    std::tm tm{};
+    localtime_r(&now, &tm);
+    snprintf(stamp, sizeof(stamp), "%02d%02d%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+#endif
     std::error_code ec;
     cap.dir = std::filesystem::weakly_canonical(app::DataDir() / diag::CaptureDir() / stamp, ec);
     std::filesystem::create_directories(cap.dir, ec);
-    cap.file = _wfopen((cap.dir / "frame.txt").c_str(), L"w");
+    cap.file = OpenCaptureFile(cap.dir / "frame.txt", false);
     cap.i = cap.rt = 0;
     cap.seen.clear();
     cap.shaders.clear();
@@ -851,7 +874,7 @@ void CaptureShaders(CaptureLog& cap, const State& s, const Assembled& a, const D
 
 // BITMAPFILEHEADER and BITMAPINFOHEADER, top down 32 bit
 void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t>& px, uint32_t w, uint32_t h) {
-    FILE* f = _wfopen((cap.dir / (std::string(name) + ".bmp")).c_str(), L"wb");
+    FILE* f = OpenCaptureFile(cap.dir / (std::string(name) + ".bmp"), true);
     if (!f) return;
     uint8_t hd[kBmpHeaderBytes] = {'B', 'M'};
     auto put = [&](int o, uint32_t v) { std::memcpy(hd + o, &v, 4); };
@@ -868,6 +891,7 @@ void WriteBmp(const CaptureLog& cap, const char* name, const std::vector<uint8_t
     fclose(f);
 }
 
+#ifdef _WIN32
 app::Renderer Renderer(app::Renderer setting) { return g_extension ? app::Renderer::D3D12 : setting; }
 
 std::unique_ptr<Backend> CreateRenderer(app::Renderer setting) {
@@ -877,7 +901,16 @@ std::unique_ptr<Backend> CreateRenderer(app::Renderer setting) {
         default: return CreateBackend();
     }
 }
+#else
+// Linux has the Vulkan renderer alone, whatever a settings file written on Windows names
+app::Renderer Renderer(app::Renderer) { return app::Renderer::Vulkan; }
 
+std::unique_ptr<Backend> CreateRenderer(app::Renderer) { return CreateVulkanBackend(); }
+
+bool D3D12Supported() { return false; }
+#endif
+
+#ifdef _WIN32
 bool D3D12Supported() {
     Microsoft::WRL::ComPtr<IDXGIFactory6> f6;
     Microsoft::WRL::ComPtr<IDXGIAdapter1> adapter;
@@ -939,5 +972,6 @@ float SdrWhiteNits(HMONITOR mon) {
     }
     return kDefaultPaperNits;
 }
+#endif
 
 }  // namespace gpu

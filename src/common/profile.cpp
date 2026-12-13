@@ -1,6 +1,10 @@
 // A sampling profiler for finding what a slow frame spends its time in. RIDDICK_PROFILE set: every 2 ms each thread's
 // instruction pointer is read, and every 5 s the busiest places are logged, as the recompiled function (sub_...) or
 // the host function the pointer was in.
+// Windows only: on Linux the switch does nothing.
+#ifndef _WIN32
+void RiddickProfileInit() {}
+#else
 #define NOMINMAX
 #include <windows.h>
 #include <dbghelp.h>
@@ -157,3 +161,4 @@ void Run() {
 void RiddickProfileInit() {
     if (const char* v = std::getenv("RIDDICK_PROFILE"); v && *v) std::thread(Run).detach();
 }
+#endif

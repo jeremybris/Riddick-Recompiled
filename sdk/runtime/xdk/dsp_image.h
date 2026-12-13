@@ -1,4 +1,5 @@
 #pragma once
+#include <cstddef>  // local change (Jade Empire port): size_t, which older standard libraries do not bring with cstdint
 #include <cstdint>
 #include <vector>
 

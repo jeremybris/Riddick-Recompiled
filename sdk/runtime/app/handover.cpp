@@ -1,6 +1,7 @@
 // A title may relaunch itself between the front end and a level (a quick reboot on the Xbox, a new process here).
 // The old instance keeps its window up in kernel::Relaunch until this one has presented its first frames, so the
 // kept picture stays on screen through the switch. Here the window is created hidden and opens at that point.
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -8,6 +9,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <atomic>
 
@@ -17,6 +19,7 @@
 
 namespace app {
 
+#ifdef _WIN32
 namespace {
 HANDLE g_ready = nullptr;
 std::atomic<bool> g_handing{false};
@@ -37,5 +40,12 @@ void FinishHandover() {
     SetEvent(g_ready);
     CloseHandle(g_ready);
 }
+#else
+// Linux: kernel::Relaunch starts the program again in this process's place, so no old instance waits with its window
+// up. Nothing is handed over: the game window opens as at any launch.
+bool StartHandover() { return false; }
+bool HandingOver() { return false; }
+void FinishHandover() {}
+#endif
 
 }  // namespace app

@@ -256,11 +256,13 @@ bool CodeGen::Run() {
     WriteIfChanged(out_ / "x86_recomp_shared.h", shared);
 
     // the executable exports the hooks under their C++ names (app/game_code.cpp includes this)
-    std::string hook_exports = "#pragma once\n";
+    // (Windows: on Linux the executable exports every symbol it has)
+    std::string hook_exports = "#pragma once\n#ifdef _WIN32\n";
     for (auto& [name, returns] : hooks) {
         const char* result = returns ? "_N" : "X";
         hook_exports += F("#pragma comment(linker, \"/EXPORT:?%s@@YA%sAEAUX86Context@@PEAE@Z\")\n", name.c_str(), result);
     }
+    hook_exports += "#endif\n";
     WriteIfChanged(out_ / "hook_exports.h", hook_exports);
 
     // partition by instruction count so the files compile in similar time

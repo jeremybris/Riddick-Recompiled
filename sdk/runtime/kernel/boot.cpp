@@ -6,6 +6,7 @@
 #include "app/app.h"
 #include "kernel/kernel.h"
 
+#ifdef _WIN32
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -13,6 +14,15 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#else
+#include <SDL3/SDL.h>
+#include <dirent.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <cerrno>
+#include <filesystem>
+#include <linux/close_range.h>
+#endif
 #include "xbe/xbe.h"
 
 namespace dispatch {
@@ -169,6 +179,7 @@ std::wstring HandoverEvent(unsigned long process) {
     return L"Local\\" + std::wstring(app::kGame.name) + L"Handover-" + std::to_wstring(process);
 }
 
+#ifdef _WIN32
 namespace {
 
 constexpr wchar_t kWindowArgument[] = L" --window ";
@@ -225,6 +236,95 @@ void Relaunch(const char* exe) {
     }
     std::_Exit(0);
 }
+#else
+namespace {
+
+constexpr char kWindowArgument[] = "--window";
+
+// the window's place as left,top,right,bottom, so the next instance opens on the same monitor (app/main.cpp)
+std::string WindowRect() {
+    SDL_Window* window = static_cast<SDL_Window*>(app::Window());
+    int x, y, w, h;
+    if (!window || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED) || !SDL_GetWindowPosition(window, &x, &y) ||
+        !SDL_GetWindowSize(window, &w, &h))
+        return {};
+    return std::to_string(x) + "," + std::to_string(y) + "," + std::to_string(x + w) + "," + std::to_string(y + h);
+}
+
+// Every descriptor but the standard three closes when the program is replaced: the log, the game's open files, the
+// window's and the GPU's connections. Closing them here instead would pull them from under the threads still running.
+void CloseFilesOnExec() {
+    if (close_range(3, ~0u, CLOSE_RANGE_CLOEXEC) == 0) return;
+    // a kernel before 5.11: one by one
+    std::vector<int> fds;
+    if (DIR* d = opendir("/proc/self/fd")) {
+        while (dirent* e = readdir(d))
+            if (int fd = std::atoi(e->d_name); fd > 2 && fd != dirfd(d)) fds.push_back(fd);
+        closedir(d);
+    }
+    for (int fd : fds) {
+        int flags = fcntl(fd, F_GETFD);
+        if (flags >= 0) fcntl(fd, F_SETFD, flags | FD_CLOEXEC);
+    }
+}
+
+}  // namespace
+
+// Linux: the program is started again in this process's place (execv), under the same process id, so whoever started
+// the game sees one run. This instance's window goes as the new one starts up; nothing is handed over
+// (app/handover.cpp).
+void Relaunch(const char* exe) {
+    logx::Flush();
+    std::error_code ec;
+    std::filesystem::path self = std::filesystem::read_symlink("/proc/self/exe", ec);
+    std::filesystem::path path = self.parent_path() / exe;
+    if (ec || !std::filesystem::exists(path, ec)) path = "/proc/self/exe";  // one image under another name: itself
+    // the command line keeps its arguments (--instance) behind the new executable
+    std::vector<std::string> args;
+    if (FILE* f = std::fopen("/proc/self/cmdline", "rb")) {
+        std::string all, arg;
+        char buf[4096];
+        for (size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) all.append(buf, n);
+        std::fclose(f);
+        for (char c : all) {
+            if (c) {
+                arg += c;
+                continue;
+            }
+            args.push_back(std::move(arg));
+            arg.clear();
+        }
+        if (!arg.empty()) args.push_back(std::move(arg));
+    }
+    std::vector<std::string> line{path.string()};
+    bool relaunched = false;
+    for (size_t i = 1; i < args.size(); i++) {
+        if (args[i] == kWindowArgument) {  // the one an earlier launch gave, with its value
+            i++;
+            continue;
+        }
+        if (args[i].compare(0, sizeof(kWindowArgument), std::string(kWindowArgument) + "=") == 0) continue;
+        relaunched = relaunched || args[i] == "--relaunched";
+        line.push_back(args[i]);
+    }
+    if (std::string rect = WindowRect(); !rect.empty()) {
+        line.push_back(kWindowArgument);
+        line.push_back(rect);
+    }
+    if (!relaunched) line.push_back("--relaunched");  // no boot splash again
+    std::vector<char*> argv;
+    for (std::string& a : line) argv.push_back(a.data());
+    argv.push_back(nullptr);
+    // the new instance binds the same ports
+    xnet::CloseSockets();
+    g_relaunching = true;
+    CloseFilesOnExec();
+    execv(path.c_str(), argv.data());
+    LOGE("relaunch: cannot start %s (%d)", path.string().c_str(), errno);
+    logx::Flush();
+    std::_Exit(0);
+}
+#endif
 
 void Shutdown(int code) {
     LOGR("Exit (%d)", code);

@@ -37,7 +37,9 @@ std::string Normalize(std::string p) {
     return out;
 }
 
-// host lookup that ignores case on file systems that do not
+// Host lookup that ignores case on file systems that do not (Linux): a part with no entry of its exact name takes the
+// entry that differs only in case. One with neither keeps the name as given, so a new file gets the name the game
+// chose, in the folder found for it.
 fs::path MatchCase(const fs::path& dir, const std::vector<std::string>& parts) {
     fs::path cur = dir;
     for (auto& part : parts) {
@@ -139,7 +141,11 @@ bool WildMatch(const std::string& pat, const std::string& s) {
 
 // past 2 GB a long offset wraps on Windows
 void Seek(FILE* fp, uint64_t pos) {
+#ifdef _WIN32
     _fseeki64(fp, int64_t(pos), SEEK_SET);
+#else
+    fseeko(fp, off_t(pos), SEEK_SET);  // off_t is 64 bit here
+#endif
 }
 
 void IoStatus(uint32_t iosb, uint32_t status, uint32_t info) {
@@ -314,6 +320,11 @@ bool ReadGameFile(const std::string& xbox_path, std::vector<uint8_t>& out) {
         out.resize(t.entry->size);
         return MountedDisc()->Read(*t.entry, 0, out.data(), t.entry->size) == t.entry->size;
     }
+#ifndef _WIN32
+    // a folder opens as a stream here and reads as an empty file; on Windows it does not open
+    std::error_code ec;
+    if (t.host.empty() || fs::is_directory(t.host, ec)) return false;
+#endif
     std::ifstream f(t.host, std::ios::binary);
     if (!f) return false;
     out.assign(std::istreambuf_iterator<char>(f), {});
@@ -591,7 +602,11 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             long long at = 0;
             bool open = f->fp != nullptr;
             if (open) {
+#ifdef _WIN32
                 at = _ftelli64(f->fp);
+#else
+                at = ftello(f->fp);
+#endif
                 std::fclose(f->fp);
                 f->fp = nullptr;
             }
@@ -601,7 +616,11 @@ KERNEL_EXPORT(226, NtSetInformationFile, 5) {
             if (open) {
                 f->fp = std::fopen(f->host.string().c_str(), "r+b");
                 if (!f->fp) f->fp = std::fopen(f->host.string().c_str(), "rb");
+#ifdef _WIN32
                 if (f->fp) _fseeki64(f->fp, at, SEEK_SET);
+#else
+                if (f->fp) fseeko(f->fp, off_t(at), SEEK_SET);
+#endif
             }
             if (ec) return kAccessDenied;
             break;

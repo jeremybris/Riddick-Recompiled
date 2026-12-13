@@ -17,7 +17,12 @@ FetchContent_Declare(imgui GIT_REPOSITORY https://github.com/ocornut/imgui.git G
 set(SDL_SHARED OFF CACHE BOOL "" FORCE)
 set(SDL_STATIC ON CACHE BOOL "" FORCE)
 set(SDL_TEST_LIBRARY OFF CACHE BOOL "" FORCE)
-set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+if(WIN32)
+    set(SDL_RENDER OFF CACHE BOOL "" FORCE)
+else()
+    # Linux: SDL also opens the windows, and the game code's progress window draws with its software renderer
+    set(SDL_RENDER ON CACHE BOOL "" FORCE)
+endif()
 set(SDL_GPU OFF CACHE BOOL "" FORCE)
 set(SDL_CAMERA OFF CACHE BOOL "" FORCE)
 # guest threads read the pads, which SDL's debug-only main thread checks reject
@@ -31,10 +36,23 @@ FetchContent_Declare(dxc
     URL https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/dxc_2025_07_14.zip
     URL_HASH SHA256=9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
-FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers dxc)
-# the shader compiler the Vulkan renderer runs, dxcompiler.dll and dxil.dll: the release's unless XBE_DXC_DIR says
-if(NOT XBE_DXC_DIR)
-    set(XBE_DXC_DIR ${dxc_SOURCE_DIR}/bin/x64)
+# Linux: the same release's Linux build, libdxcompiler.so
+FetchContent_Declare(dxc_linux
+    URL https://github.com/microsoft/DirectXShaderCompiler/releases/download/v1.8.2505.1/linux_dxc_2025_07_14.x86_64.tar.gz
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
+if(WIN32)
+    FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers dxc)
+    # the shader compiler the Vulkan renderer runs, dxcompiler.dll and dxil.dll: the release's unless XBE_DXC_DIR says
+    if(NOT XBE_DXC_DIR)
+        set(XBE_DXC_DIR ${dxc_SOURCE_DIR}/bin/x64)
+    endif()
+else()
+    FetchContent_MakeAvailable(zydis tomlplusplus imgui SDL3 vulkan_headers dxc_linux)
+    if(NOT XBE_DXC_DIR)
+        set(XBE_DXC_DIR ${dxc_linux_SOURCE_DIR}/lib)
+    endif()
+    # DXC's own headers (dxcapi.h and the Windows types it needs off Windows)
+    set(XBE_DXC_INCLUDE ${dxc_linux_SOURCE_DIR}/include)
 endif()
 
 # What the game needs to build its code on the player's PC (runtime/app/game_code.cpp), beside the executables: the
@@ -56,11 +74,19 @@ foreach(layout ${XBE_LAYOUTS})
     list(APPEND XBE_COPY_LAYOUTS COMMAND ${CMAKE_COMMAND} -E make_directory ${XBE_COMPILER_DIR}/xdk/${build}
          COMMAND ${CMAKE_COMMAND} -E copy_if_different ${layout} ${XBE_COMPILER_DIR}/xdk/${build})
 endforeach()
+# Linux: clang and ld.lld are not copied (a distribution's are linked to its own LLVM libraries). The executable uses
+# the ones a release puts in the compiler folder, else the system's (runtime/app/game_code.cpp).
+if(WIN32)
+    set(XBE_COPY_LLVM COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_LLVM_BIN}/clang.exe
+        ${XBE_LLVM_BIN}/lld-link.exe ${XBE_SDK_DIR}/tools/LLVM-LICENSE.txt ${XBE_COMPILER_DIR})
+else()
+    set(XBE_COPY_LLVM COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_SDK_DIR}/tools/LLVM-LICENSE.txt
+        ${XBE_COMPILER_DIR})
+endif()
 add_custom_target(compiler_files ALL
     COMMAND ${CMAKE_COMMAND} -E make_directory ${XBE_COMPILER_DIR}/config ${XBE_COMPILER_DIR}/include/cpu
             ${XBE_COMPILER_DIR}/include/freestanding
-    COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_LLVM_BIN}/clang.exe ${XBE_LLVM_BIN}/lld-link.exe
-            ${XBE_SDK_DIR}/tools/LLVM-LICENSE.txt ${XBE_COMPILER_DIR}
+    ${XBE_COPY_LLVM}
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_GAME_CONFIGS} ${XBE_COMPILER_DIR}/config
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_COMPILER_HEADERS} ${XBE_COMPILER_DIR}/include/cpu
     COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_FREESTANDING_HEADERS} ${XBE_COMPILER_DIR}/include/freestanding
@@ -86,14 +112,23 @@ set(XBE_IMGUI_SOURCES
     ${imgui_SOURCE_DIR}/imgui_draw.cpp
     ${imgui_SOURCE_DIR}/imgui_tables.cpp
     ${imgui_SOURCE_DIR}/imgui_widgets.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp
-    ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp
     ${imgui_SOURCE_DIR}/backends/imgui_impl_vulkan.cpp)
+if(WIN32)
+    list(APPEND XBE_IMGUI_SOURCES ${imgui_SOURCE_DIR}/backends/imgui_impl_win32.cpp
+        ${imgui_SOURCE_DIR}/backends/imgui_impl_dx11.cpp ${imgui_SOURCE_DIR}/backends/imgui_impl_dx12.cpp)
+endif()
+# (Linux: the platform side is the runtime's own app/ui_sdl_linux.cpp; this Dear ImGui's SDL3 backend predates SDL 3.2)
 
+# A source named *_win.cpp is built on Windows alone and *_linux.cpp on Linux alone; the Direct3D renderers and the
+# XAudio2 output are Windows' too.
 file(GLOB XBE_RUNTIME_SOURCES CONFIGURE_DEPENDS ${XBE_SDK_DIR}/runtime/*/*.cpp)
-# SDL's headers go to the input code alone (it is linked LINK_ONLY)
-set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
+if(WIN32)
+    list(FILTER XBE_RUNTIME_SOURCES EXCLUDE REGEX "_linux\\.cpp$")
+    # SDL's headers go to the input code alone (it is linked LINK_ONLY)
+    set_source_files_properties(${XBE_SDK_DIR}/runtime/core/input.cpp PROPERTIES INCLUDE_DIRECTORIES "${sdl3_SOURCE_DIR}/include")
+else()
+    list(FILTER XBE_RUNTIME_SOURCES EXCLUDE REGEX "(_win|/gpu/d3d11|/gpu/d3d12|/audio/xaudio2)\\.cpp$")
+endif()
 
 # One executable per recompiled image: the SDK runtime, XBE_HOST_SOURCES shared by every image of the game, and
 # src/<game_dir> hooks only this image has. The image's code goes to <target>.dll beside it, which the executable delay
@@ -109,12 +144,17 @@ function(add_xbe_image target xbe config partitions game_dir)
         list(APPEND GEN_SOURCES ${GEN}/x86_recomp.${i}.cpp)
     endforeach()
     file(GLOB configs CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/config/*.toml ${XBE_SDK_DIR}/xdk/*/*.toml)
+    set(import_library)
+    if(WIN32)
+        set(import_library COMMAND ${XBE_LLVM_BIN}/lld-link.exe /lib /machine:x64 /def:${GEN}/imports.def
+            /out:${GEN}/code.lib)
+    endif()
     add_custom_command(
         OUTPUT ${GEN}/codegen.stamp
         BYPRODUCTS ${GEN_SOURCES} ${GEN}/x86_recomp_shared.h ${GEN}/image_symbols.h ${GEN}/hook_exports.h
                    ${GEN}/exports.def ${GEN}/imports.def ${GEN}/code.lib
         COMMAND xbe_recomp config/${config} --xdk ${XBE_SDK_DIR}/xdk
-        COMMAND ${XBE_LLVM_BIN}/lld-link.exe /lib /machine:x64 /def:${GEN}/imports.def /out:${GEN}/code.lib
+        ${import_library}
         COMMAND ${CMAKE_COMMAND} -E touch ${GEN}/codegen.stamp
         DEPENDS xbe_recomp ${configs} ${CMAKE_CURRENT_SOURCE_DIR}/assets/${xbe}
         WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}
@@ -128,7 +168,13 @@ function(add_xbe_image target xbe config partitions game_dir)
     file(SHA1 ${xbe_file} xbe_sha1)
     set(XBE_HASH ${CMAKE_CURRENT_BINARY_DIR}/${target}_xbe.cpp)
     file(CONFIGURE OUTPUT ${XBE_HASH} CONTENT "extern const char kImageSha1[] = \"${xbe_sha1}\";\n")
-    add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${XBE_HOST_SOURCES} ${GAME_SOURCES} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
+    set(host_sources ${XBE_HOST_SOURCES} ${GAME_SOURCES})
+    if(WIN32)
+        list(FILTER host_sources EXCLUDE REGEX "_linux\\.cpp$")
+    else()
+        list(FILTER host_sources EXCLUDE REGEX "_win\\.cpp$")
+    endif()
+    add_executable(${target} WIN32 ${XBE_RUNTIME_SOURCES} ${host_sources} ${XBE_IMGUI_SOURCES} ${XBE_HASH})
     add_dependencies(${target} recompile_${target} compiler_files)
     # the import library of what the executable exports to its DLL goes to the compiler folder
     set_target_properties(${target} PROPERTIES ENABLE_EXPORTS ON ARCHIVE_OUTPUT_DIRECTORY ${XBE_COMPILER_DIR})
@@ -136,6 +182,22 @@ function(add_xbe_image target xbe config partitions game_dir)
     target_include_directories(${target} SYSTEM PRIVATE ${imgui_SOURCE_DIR})
     target_compile_options(${target} PRIVATE -fno-strict-aliasing)
     target_compile_definitions(${target} PRIVATE UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS IMGUI_IMPL_VULKAN_NO_PROTOTYPES)
+    if(NOT WIN32)
+        # Linux. The window, sound and pads are SDL's; the shaders go through libdxcompiler.so, loaded at run time.
+        # The game code is <target>.so, which the executable builds on its first start and opens with dlopen: the
+        # code finds the runtime and the overrides among the executable's exported symbols, and the executable's own
+        # calls into the code (__imp__sub_...) stay undefined here and bind at their first call, hence the lazy
+        # binding and the warning in place of an error for them.
+        target_include_directories(${target} SYSTEM PRIVATE ${sdl3_SOURCE_DIR}/include ${XBE_DXC_INCLUDE})
+        target_compile_options(${target} PRIVATE -g -Wno-unknown-pragmas)
+        target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers SDL3::SDL3-static
+            ${CMAKE_DL_LIBS} pthread m)
+        target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,-z,lazy -Wl,--warn-unresolved-symbols
+            "-Wl,-rpath,$ORIGIN")
+        add_custom_command(TARGET ${target} POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different ${XBE_DXC_DIR}/libdxcompiler.so $<TARGET_FILE_DIR:${target}>)
+        return()
+    endif()
     target_link_libraries(${target} PRIVATE tomlplusplus::tomlplusplus Vulkan::Headers $<LINK_ONLY:SDL3::SDL3-static> d3d11 d3d12 dxgi dxguid d3dcompiler xaudio2 ole32 windowscodecs dbghelp winmm dwmapi ws2_32)
     target_link_libraries(${target} PRIVATE ${GEN}/code.lib delayimp)
     target_link_options(${target} PRIVATE -fuse-ld=lld -g -Wl,/delayload:${target}.dll -Wl,/pdbaltpath:%_PDB%)

@@ -1,6 +1,6 @@
 # The Chronicles of Riddick: Escape from Butcher Bay - XBE Recomp
 
-An unofficial native PC port of the original Xbox version of The Chronicles of Riddick: Escape from Butcher Bay (USA), with extended graphics options and other enhancements.
+An unofficial native PC port of the original Xbox version of The Chronicles of Riddick: Escape from Butcher Bay (USA), for Windows and Linux, with extended graphics options and other enhancements.
 
 <a href="https://recomplauncher.com"><picture><source media="(prefers-color-scheme: dark)" srcset="https://recomplauncher.com/assets/press/launcher/badge-light.svg"><img alt="Get it on RecompLauncher" src="https://recomplauncher.com/assets/press/launcher/badge-dark.svg" height="48"></picture></a>
 
@@ -14,6 +14,14 @@ This port was created using the [Xbox XBE Recomp](https://github.com/TGP482/Xbox
 - Put your game files in the `assets` folder. This can be an ISO, or the extracted data files.
 - Run `Riddick.exe`. The first start compiles the game's code for your PC, this only happens once.
 - Recomp settings can be adjusted in `settings.toml` beside the exe.
+
+### Linux
+- Extract `Riddick-<version>-Linux-x64.tar.xz` and put your game files in its `assets` folder, as above.
+- Run `./Riddick`. The first start compiles the game's code for your PC. If the release has no `compiler/llvm` folder,
+  this needs Clang and LLD from your system (`sudo apt install clang lld`, `sudo dnf install clang lld` or
+  `sudo pacman -S clang lld`).
+- The Linux build draws with Vulkan only. The FSR and XeSS upscalers are part of the Direct3D 12 renderer and are not
+  available; everything else on the Recomp pages works the same. See the `README.txt` in the release for more.
 
 ### RecompLauncher
 The release carries a `recomplauncher.json`, so [RecompLauncher](https://recomplauncher.com) can set the game up from your
@@ -62,7 +70,8 @@ Supports Xbox, PlayStation and Switch controllers, with hot plugging and rumble.
 ### Minimum
 - **OS**
   - Windows 10 64-bit
-- **GPU** with support for Direct3D 12, Direct3D 11 or Vulkan 1.3
+  - Linux, 64-bit x86, with glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36, SteamOS 3 and later), X11 or Wayland
+- **GPU** with support for Direct3D 12, Direct3D 11 or Vulkan 1.3 (on Linux: Vulkan 1.3)
 
 ## Building
 
@@ -81,6 +90,18 @@ To build with the XeSS upscaler, download the [XeSS SDK](https://github.com/inte
 
 ### 5. Build the Project
 Run `build.bat`. The first build recompiles the game and takes a while. The exe is written to `out\build\release`.
+
+### Building on Linux
+Install Clang, LLD, CMake, Ninja, Git, Python 3 and the development packages SDL builds against. On Ubuntu or Debian:
+
+```
+sudo apt install clang lld cmake ninja-build git python3 pkg-config libx11-dev libxext-dev libxrandr-dev \
+    libxcursor-dev libxi-dev libxkbcommon-dev libwayland-dev libdecor-0-dev libasound2-dev libpulse-dev libpipewire-0.3-dev
+```
+
+Extract `default.xbe` from your disc image (`python3 tools/xiso.py extract <your disc image.iso> assets`), then run
+`tools/build.sh`. The executable is written to `out/build/linux-release`; start it with
+`./Riddick --game <your disc image.iso>`. `tools/package-linux.sh <version>` packs a release archive.
 
 ## Layout
 - `src/` - this port's code: game settings, the Recomp menu pages, input and function overrides.

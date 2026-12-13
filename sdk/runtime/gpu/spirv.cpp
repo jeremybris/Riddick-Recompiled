@@ -1,4 +1,5 @@
 // HLSL to SPIR-V for the Vulkan renderer, with DXC beside the exe
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -11,6 +12,13 @@
 #include <d3dcompiler.h>
 #include <dxcapi.h>
 #include <wrl/client.h>
+#else
+// DXC's own header: its WinAdapter.h stands in for the COM types, and its calls take 32 bit wchar_t strings
+#include <dlfcn.h>
+#include <dxc/dxcapi.h>
+
+#include "app/app.h"
+#endif
 
 #include <cstring>
 #include <iterator>
@@ -26,8 +34,15 @@ namespace {
 
 DxcCreateInstanceProc Dxc() {
     static DxcCreateInstanceProc create = [] {
+#ifdef _WIN32
         HMODULE m = LoadLibraryW(L"dxcompiler.dll");
         auto proc = m ? reinterpret_cast<void*>(GetProcAddress(m, "DxcCreateInstance")) : nullptr;
+#else
+        // beside the exe by its full path, then wherever the loader finds it (the exe's rpath, the system's folders)
+        void* m = dlopen((app::ExeDir() / "libdxcompiler.so").c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (!m) m = dlopen("libdxcompiler.so", RTLD_NOW | RTLD_LOCAL);
+        void* proc = m ? dlsym(m, "DxcCreateInstance") : nullptr;
+#endif
         return reinterpret_cast<DxcCreateInstanceProc>(proc);
     }();
     return create;
@@ -42,7 +57,11 @@ ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry, 
     // a compiler is not to be shared between threads: one per build thread
     thread_local ComPtr<IDxcCompiler3> compiler;
     if (!compiler && (!Dxc() || FAILED(Dxc()(CLSID_DxcCompiler, IID_PPV_ARGS(&compiler))))) {
+#ifdef _WIN32
         errors = "dxcompiler.dll not found";
+#else
+        errors = "libdxcompiler.so not found";
+#endif
         return nullptr;
     }
     std::wstring target = Wide(profile);
@@ -69,10 +88,18 @@ ComPtr<ID3DBlob> CompileSpirv(const std::string& src, const std::string& entry, 
     ComPtr<IDxcBlob> spirv;
     result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&spirv), nullptr);
     ComPtr<ID3DBlob> code;
+#ifdef _WIN32
     if (!spirv || FAILED(D3DCreateBlob(spirv->GetBufferSize(), &code))) {
         errors = "no SPIR-V out";
         return nullptr;
     }
+#else
+    if (!spirv) {
+        errors = "no SPIR-V out";
+        return nullptr;
+    }
+    code.Attach(new ID3DBlob(spirv->GetBufferSize()));
+#endif
     std::memcpy(code->GetBufferPointer(), spirv->GetBufferPointer(), spirv->GetBufferSize());
     return code;
 }

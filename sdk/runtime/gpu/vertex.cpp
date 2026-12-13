@@ -4,9 +4,8 @@
 #include <cstdlib>
 #include <cstring>
 
-#include <dxgiformat.h>
-
 #include "core/log.h"
+#include "gpu/dxgi_format.h"
 #include "kernel/kernel.h"
 
 namespace gpu {

@@ -20,7 +20,13 @@
 
 #include <imgui.h>
 #include <backends/imgui_impl_vulkan.h>
+#ifdef _WIN32
 #include <backends/imgui_impl_win32.h>
+#else
+// Linux: the window is SDL's, which also makes its surface and tells its size and HDR state
+#include <SDL3/SDL.h>
+#include <SDL3/SDL_vulkan.h>
+#endif
 
 #include "app/app.h"
 #include "core/diag.h"
@@ -183,7 +189,7 @@ uint32_t FormatBytes(DXGI_FORMAT f) {
 VkRect2D Rect(const RECT& r) {
     uint32_t w = uint32_t(std::max<LONG>(r.right - r.left, 0));
     uint32_t h = uint32_t(std::max<LONG>(r.bottom - r.top, 0));
-    return {{r.left, r.top}, {w, h}};
+    return {{int32_t(r.left), int32_t(r.top)}, {w, h}};  // LONG is 64 bit on Linux
 }
 
 bool HasExtension(const std::vector<VkExtensionProperties>& list, const char* name) {
@@ -545,7 +551,11 @@ private:
 
     // Init, in order, each callee right after its caller
     bool CreateInstance();
+#ifdef _WIN32
     bool CreateSurface(HWND hwnd);
+#else
+    bool CreateSurface(SDL_Window* window);
+#endif
     bool PickDevice();
     bool CreateDevice();
     bool CreateLayouts();
@@ -739,8 +749,13 @@ private:
     bool colorspace_ext_ = false;  // the instance can ask swap chains for HDR10
     // Windows HDR on the window's display: the swap chain is HDR10, SDR encoded as Windows shows it, rather than left
     // to the driver, whose SDR shows darker than Direct3D's
+#ifdef _WIN32
     ComPtr<IDXGIFactory4> factory_;
     HMONITOR hdr_mon_ = nullptr;
+#else
+    // Linux: the window's HDR state as SDL has it from the compositor, in place of Windows' display queries
+    bool hdr_known_ = false;
+#endif
     bool hdr_display_ = false;
     bool hdr_want_ = false;  // the swap chain was made for a display with Windows HDR on
     bool hdr_out_ = false;   // the swap chain is HDR10
@@ -836,23 +851,53 @@ private:
     uint64_t fps_n_ = 0;
 };
 
+#ifndef _WIN32
+// the window's drawable size in pixels, GetClientRect's on Windows; 0 by 0 while it is minimized or has none
+struct WindowPixels {
+    uint32_t w = 0;
+    uint32_t h = 0;
+};
+WindowPixels ClientPixels() {
+    auto* window = static_cast<SDL_Window*>(app::Window());
+    int w = 0;
+    int h = 0;
+    if (!window || (SDL_GetWindowFlags(window) & SDL_WINDOW_MINIMIZED)) return {};
+    if (!SDL_GetWindowSizeInPixels(window, &w, &h)) return {};
+    return {uint32_t(std::max(w, 0)), uint32_t(std::max(h, 0))};
+}
+#endif
+
 bool VulkanBackend::Init(uint32_t width, uint32_t height) {
     g_reversed_depth = true;
     guest_w_ = width;
     guest_h_ = height;
+#ifdef _WIN32
     HWND hwnd = static_cast<HWND>(app::Window());
     if (!LoadVulkan()) {
         LOGE("vulkan: vulkan-1.dll not found");
         return false;
     }
+#else
+    SDL_Window* hwnd = static_cast<SDL_Window*>(app::Window());
+    if (!LoadVulkan()) {
+        LOGE("vulkan: libvulkan.so.1 not found");
+        return false;
+    }
+#endif
     if (!CreateInstance() || !CreateSurface(hwnd) || !PickDevice() || !CreateDevice()) return false;
     memory_.Init(physical_, device_);
     if (!CreateLayouts() || !CreateFrames()) return false;
     // a minimized window gets its swap chain once it is back
+#ifdef _WIN32
     RECT rc;
     GetClientRect(hwnd, &rc);
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 1));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 1));
+#else
+    WindowPixels size = ClientPixels();
+    uint32_t w = std::max(size.w, 1u);
+    uint32_t h = std::max(size.h, 1u);
+#endif
     DetectHdr();
     if (!CreateSwapChain(w, h, app::Get().vsync, hdr_display_) && !minimized_) return false;
     Begin();
@@ -926,7 +971,18 @@ bool VulkanBackend::CreateInstance() {
     VkApplicationInfo ai{VK_STRUCTURE_TYPE_APPLICATION_INFO};
     ai.pApplicationName = app::kGame.log;
     ai.apiVersion = VK_API_VERSION_1_3;
+#ifdef _WIN32
     std::vector<const char*> extensions = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+#else
+    // what SDL's surface for this window system needs: VK_KHR_surface and the Wayland or X11 one
+    uint32_t sdl_count = 0;
+    const char* const* sdl_names = SDL_Vulkan_GetInstanceExtensions(&sdl_count);
+    if (!sdl_names) {
+        LOGE("vulkan: SDL names no surface extensions: %s", SDL_GetError());
+        return false;
+    }
+    std::vector<const char*> extensions(sdl_names, sdl_names + sdl_count);
+#endif
     uint32_t n = 0;
     vkEnumerateInstanceExtensionProperties(nullptr, &n, nullptr);
     std::vector<VkExtensionProperties> available(n);
@@ -946,6 +1002,7 @@ bool VulkanBackend::CreateInstance() {
     return true;
 }
 
+#ifdef _WIN32
 bool VulkanBackend::CreateSurface(HWND hwnd) {
     VkWin32SurfaceCreateInfoKHR si{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
     si.hinstance = GetModuleHandleW(nullptr);
@@ -957,6 +1014,17 @@ bool VulkanBackend::CreateSurface(HWND hwnd) {
     }
     return true;
 }
+#else
+// the window was made with SDL_WINDOW_VULKAN; the surface is destroyed as any other, with vkDestroySurfaceKHR
+bool VulkanBackend::CreateSurface(SDL_Window* window) {
+    if (!window || !SDL_Vulkan_CreateSurface(window, instance_, nullptr, &surface_)) {
+        surface_ = VK_NULL_HANDLE;
+        LOGE("vulkan: no surface for the window: %s", SDL_GetError());
+        return false;
+    }
+    return true;
+}
+#endif
 
 // a graphics queue family that presents to the surface, -1 without one
 int PresentingFamily(VkPhysicalDevice pd, VkSurfaceKHR surface) {
@@ -2811,6 +2879,27 @@ void VulkanBackend::FinishCapture(const Surface& front) {
     LOGR("vulkan: frame captured to %s", cap_.dir.string().c_str());
 }
 
+#ifndef _WIN32
+// Linux: HDR is on for the window when SDL says the compositor shows it so (Wayland with colour management); the
+// swap chain then asks for HDR10 as on Windows, and stays SDR where the driver does not offer it. SDL gives SDR
+// white as a multiple of 80 nits, 1 when it can't tell, and the display's peak as a multiple of SDR white.
+void VulkanBackend::DetectHdr() {
+    constexpr float kSdlWhiteNits = 80.0f;
+    auto* window = static_cast<SDL_Window*>(app::Window());
+    SDL_PropertiesID props = window ? SDL_GetWindowProperties(window) : 0;
+    bool hdr = props && SDL_GetBooleanProperty(props, SDL_PROP_WINDOW_HDR_ENABLED_BOOLEAN, false);
+    float white = props ? SDL_GetFloatProperty(props, SDL_PROP_WINDOW_SDR_WHITE_LEVEL_FLOAT, 1.0f) : 1.0f;
+    float headroom = props ? SDL_GetFloatProperty(props, SDL_PROP_WINDOW_HDR_HEADROOM_FLOAT, 1.0f) : 1.0f;
+    float nits = hdr && white > 1.0f ? white * kSdlWhiteNits : kDefaultPaperNits;
+    if (hdr_known_ && hdr == hdr_display_ && nits == paper_nits_) return;
+    hdr_known_ = true;
+    hdr_display_ = hdr;
+    paper_nits_ = nits;
+    LOGR("Display HDR: %s, SDR white %.0f nits", hdr_display_ ? "on" : "off", paper_nits_);
+    // local change (Jade Empire port): for the HDR setting and its menu
+    if (hdr && headroom > 1.0f) g_hdr_display_peak = nits * headroom;
+}
+#else
 // a factory made before Windows HDR was switched no longer tells
 void VulkanBackend::DetectHdr() {
     HMONITOR mon = MonitorFromWindow(static_cast<HWND>(app::Window()), MONITOR_DEFAULTTONEAREST);
@@ -2828,12 +2917,19 @@ void VulkanBackend::DetectHdr() {
     // local change (Jade Empire port): for the HDR setting and its menu
     if (found && desc.MaxLuminance > 0) g_hdr_display_peak = desc.MaxLuminance;
 }
+#endif
 
 void VulkanBackend::ResizeSwap() {
+#ifdef _WIN32
     RECT rc;
     GetClientRect(static_cast<HWND>(app::Window()), &rc);
     uint32_t w = uint32_t(std::max<LONG>(rc.right - rc.left, 0));
     uint32_t h = uint32_t(std::max<LONG>(rc.bottom - rc.top, 0));
+#else
+    WindowPixels size = ClientPixels();
+    uint32_t w = size.w;
+    uint32_t h = size.h;
+#endif
     bool vsync = app::Get().vsync;
     minimized_ = !w || !h;
     if (minimized_) return;
@@ -3049,7 +3145,11 @@ void VulkanBackend::BlitFrame(Target& t) {
 void VulkanBackend::RenderUi() {
     std::lock_guard lock(app::UiLock());
     ImGui_ImplVulkan_NewFrame();
+#ifdef _WIN32
     ImGui_ImplWin32_NewFrame();
+#else
+    app::UiPlatformNewFrame();
+#endif
     ImGui::NewFrame();
     if (app::kGame.ui) app::kGame.ui(fps_);
     ImGui::Render();

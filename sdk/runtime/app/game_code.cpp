@@ -2,6 +2,8 @@
 // xbe of GameInfo::images to C++, clang compiles that and lld links it into <exe>.dll beside the executables, all from
 // the compiler folder. The first start does this behind a progress window. Finished objects are kept, so a closed window
 // or a crash loses only the files in progress and the next start carries on.
+// (Windows; app/game_code_linux.cpp is the same for Linux, where the code is <exe>.so.)
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -827,3 +829,5 @@ bool PrepareGameCode(const GameFiles& game) {
 }
 
 }  // namespace app
+
+#endif  // _WIN32

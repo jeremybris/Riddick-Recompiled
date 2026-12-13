@@ -2,8 +2,7 @@
 #include <cstdint>
 #include <vector>
 
-#include <dxgiformat.h>
-
+#include "gpu/dxgi_format.h"
 #include "gpu/texture.h"
 
 // Texture packs and texture dumps. A console texture is named by a hash of its level 0 bytes, size and format; an

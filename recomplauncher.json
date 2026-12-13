@@ -19,17 +19,18 @@
     }
   ],
   "start": {
-    "program": ["Riddick.exe"],
+    "program": ["Riddick.exe", "Riddick"],
     "args": ["--game={input:game}"]
   },
   "prepare": {
-    "program": ["Riddick.exe"],
+    "program": ["Riddick.exe", "Riddick"],
     "args": ["--prepare", "--game={input:game}"],
     "label": "Building the game's code for this PC",
-    "done": ["{data}/build/Riddick.dll", "{data}/build/Riddick_built.txt"]
+    "done": ["{data}/build/Riddick_built.txt"]
   },
   "system": {
-    "windows": { "version": "10" }
+    "windows": { "version": "10" },
+    "linux": { "glibc": "2.35", "graphics": { "vulkan": "1.3" } }
   },
   "config": [
     {
@@ -114,7 +115,7 @@
     },
     {
       "id": "upscaler", "label": "Upscaler", "group": "Graphics",
-      "help": "Draws the game smaller and enlarges it, for more speed. XeSS needs the Direct3D 12 renderer.",
+      "help": "Draws the game smaller and enlarges it, for more speed. Needs the Direct3D 12 renderer, so it does nothing on Linux.",
       "choices": [
         { "label": "Off", "set": { "upscaler": "0" } },
         { "label": "FSR 1", "set": { "upscaler": "1" } },

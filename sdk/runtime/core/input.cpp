@@ -5,6 +5,7 @@
 #include <iterator>
 #include <mutex>
 #include <utility>
+#include <vector>
 
 #include <SDL3/SDL.h>
 
@@ -39,6 +40,7 @@ void RemovePad(SDL_JoystickID id) {
     }
 }
 
+#ifdef _WIN32
 // once a millisecond at most, however many ports and threads read
 void UpdatePads() {
     static uint64_t last = 0;
@@ -52,13 +54,74 @@ void UpdatePads() {
         else if (e.type == SDL_EVENT_GAMEPAD_REMOVED) RemovePad(e.gdevice.which);
     }
 }
+#else
+// Linux: SDL has the window too, and its events are the main thread's alone to pump and to take (app/window_linux.cpp),
+// which is also what keeps the controllers' state fresh. Here the list of controllers is only compared with the open
+// ones, a few times a second, under SDL's joystick lock; nothing is pumped and no event is taken.
+void UpdatePads() {
+    static uint64_t next = 0;
+    uint64_t now = SDL_GetTicks();
+    if (!g_sdl || now < next) return;
+    next = now + 250;
+    SDL_LockJoysticks();
+    for (int i = 0; i < 4; i++) {
+        if (!g_pads[i] || SDL_GamepadConnected(g_pads[i])) continue;
+        SDL_CloseGamepad(g_pads[i]);
+        g_pads[i] = nullptr;
+        LOGI("input: controller %d unplugged", i + 1);
+    }
+    // one that failed to open is not tried, and logged, again until it has been unplugged
+    static std::vector<SDL_JoystickID> failed;
+    std::vector<SDL_JoystickID> still;
+    int count = 0;
+    if (SDL_JoystickID* ids = SDL_GetGamepads(&count)) {
+        for (int i = 0; i < count; i++) {
+            bool before = std::find(failed.begin(), failed.end(), ids[i]) != failed.end();
+            if (!before) AddPad(ids[i]);
+            bool open = std::any_of(std::begin(g_pads), std::end(g_pads),
+                                    [&](SDL_Gamepad* pad) { return pad && SDL_GetGamepadID(pad) == ids[i]; });
+            bool full = std::find(std::begin(g_pads), std::end(g_pads), nullptr) == std::end(g_pads);
+            if (before || (!open && !full)) still.push_back(ids[i]);
+        }
+        SDL_free(ids);
+    }
+    failed = std::move(still);
+    SDL_UnlockJoysticks();
+}
+#endif
+
+// a controller's state as the console's report
+void Read(SDL_Gamepad* pad, Pad& p) {
+    p.connected = true;
+    constexpr SDL_GamepadButton kButtons[] = {
+        SDL_GAMEPAD_BUTTON_DPAD_UP,   SDL_GAMEPAD_BUTTON_DPAD_DOWN,  SDL_GAMEPAD_BUTTON_DPAD_LEFT,
+        SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_START,     SDL_GAMEPAD_BUTTON_BACK,
+        SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK};
+    for (int i = 0; i < 8; i++) p.buttons |= uint16_t(SDL_GetGamepadButton(pad, kButtons[i]) << i);
+    // A B X Y black white
+    constexpr SDL_GamepadButton kAnalog[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
+                                             SDL_GAMEPAD_BUTTON_WEST,  SDL_GAMEPAD_BUTTON_NORTH,
+                                             SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER};
+    for (int i = 0; i < 6; i++) p.analog[i] = SDL_GetGamepadButton(pad, kAnalog[i]) ? 0xFF : 0;
+    auto axis = [&](SDL_GamepadAxis a) { return int(SDL_GetGamepadAxis(pad, a)); };
+    // 0 to 32767 into 0 to 255
+    p.analog[6] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0) >> 7);
+    p.analog[7] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0) >> 7);
+    // SDL's sticks have y down
+    // not plain negation: -32768 has no positive
+    p.lx = int16_t(axis(SDL_GAMEPAD_AXIS_LEFTX));
+    p.ly = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_LEFTY));
+    p.rx = int16_t(axis(SDL_GAMEPAD_AXIS_RIGHTX));
+    p.ry = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_RIGHTY));
+}
 
 }  // namespace
 
 void Init() {
     if (g_sdl) return;  // started already for the game code window
     // WGI reads the triggers apart and HIDAPI takes PlayStation and Switch pads. Reads come from the guest's threads,
-    // so SDL's own thread takes the device notices.
+    // so SDL's own thread takes the device notices. (Windows' hints: Linux has none of these drivers, and its main
+    // thread's event loop takes the notices.)
     SDL_SetHint(SDL_HINT_JOYSTICK_THREAD, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "1");
     SDL_SetHint(SDL_HINT_JOYSTICK_WGI, "1");
@@ -85,31 +148,21 @@ Pad Poll(int port) {
     {
         std::lock_guard lock(g_lock);
         UpdatePads();
-        if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) {
-            p.connected = true;
-            constexpr SDL_GamepadButton kButtons[] = {
-                SDL_GAMEPAD_BUTTON_DPAD_UP,   SDL_GAMEPAD_BUTTON_DPAD_DOWN,  SDL_GAMEPAD_BUTTON_DPAD_LEFT,
-                SDL_GAMEPAD_BUTTON_DPAD_RIGHT, SDL_GAMEPAD_BUTTON_START,     SDL_GAMEPAD_BUTTON_BACK,
-                SDL_GAMEPAD_BUTTON_LEFT_STICK, SDL_GAMEPAD_BUTTON_RIGHT_STICK};
-            for (int i = 0; i < 8; i++) p.buttons |= uint16_t(SDL_GetGamepadButton(pad, kButtons[i]) << i);
-            // A B X Y black white
-            constexpr SDL_GamepadButton kAnalog[] = {SDL_GAMEPAD_BUTTON_SOUTH, SDL_GAMEPAD_BUTTON_EAST,
-                                                     SDL_GAMEPAD_BUTTON_WEST,  SDL_GAMEPAD_BUTTON_NORTH,
-                                                     SDL_GAMEPAD_BUTTON_RIGHT_SHOULDER, SDL_GAMEPAD_BUTTON_LEFT_SHOULDER};
-            for (int i = 0; i < 6; i++) p.analog[i] = SDL_GetGamepadButton(pad, kAnalog[i]) ? 0xFF : 0;
-            auto axis = [&](SDL_GamepadAxis a) { return int(SDL_GetGamepadAxis(pad, a)); };
-            // 0 to 32767 into 0 to 255
-            p.analog[6] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER), 0) >> 7);
-            p.analog[7] = uint8_t(std::max(axis(SDL_GAMEPAD_AXIS_RIGHT_TRIGGER), 0) >> 7);
-            // SDL's sticks have y down
-            // not plain negation: -32768 has no positive
-            p.lx = int16_t(axis(SDL_GAMEPAD_AXIS_LEFTX));
-            p.ly = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_LEFTY));
-            p.rx = int16_t(axis(SDL_GAMEPAD_AXIS_RIGHTX));
-            p.ry = int16_t(-1 - axis(SDL_GAMEPAD_AXIS_RIGHTY));
-        }
+        if (SDL_Gamepad* pad = port >= 0 && port < 4 ? g_pads[port] : nullptr) Read(pad, p);
     }
     if (app::kGame.pad) app::kGame.pad(port, p);
+    return p;
+}
+
+Pad First() {
+    Pad p;
+    std::lock_guard lock(g_lock);
+    UpdatePads();
+    for (SDL_Gamepad* pad : g_pads)
+        if (pad) {
+            Read(pad, p);
+            break;
+        }
     return p;
 }
 

@@ -18,6 +18,10 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#ifndef _WIN32
+#include <strings.h>
+#define _stricmp strcasecmp
+#endif
 #include <string>
 #include <vector>
 
@@ -213,7 +217,13 @@ const Setting kSettings[] = {
     {"RECOMP_SKIPINTRO", "Skip Intro Videos", 1, "Off", "On", [] { return int(g_skip_intro); }, [](int v) { g_skip_intro = v != 0; }},
     // how a frame drawn below the screen's size is enlarged (gpu::g_upscaler): off, FSR 1, XeSS
     {"RECOMP_UPSCALER", "Upscaler", 2, "Off", "XeSS", [] { return int(gpu::g_upscaler); },
-     [](int v) { gpu::g_upscaler = uint32_t(std::clamp(v, 0, 2)); }, 1},
+     [](int v) {
+#ifdef _WIN32
+         gpu::g_upscaler = uint32_t(std::clamp(v, 0, 2));
+#else
+         (void)v;  // FSR and XeSS are the Direct3D 12 renderer's: Linux draws with Vulkan
+#endif
+     }, 1},
     // the size drawn at while an upscaler is on (gpu::g_upscale_preset): Performance, Balanced, Quality, the screen's
     {"RECOMP_UPSCALEPRESET", "Upscaler Preset", 3, "Perf", "Full", [] { return int(gpu::g_upscale_preset); },
      [](int v) { gpu::g_upscale_preset = uint32_t(std::clamp(v, 0, 3)); }, 1},

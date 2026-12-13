@@ -2,6 +2,7 @@
 // takes at call time (state changes, resource headers, indices, rects) and goes on; vertex, texture and surface memory
 // are read when the draw runs, as the console's GPU reads them after the call returns. The XDK's fences, busy checks
 // and locks wait for that.
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -9,6 +10,9 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#else
+#include <pthread.h>
+#endif
 #include <smmintrin.h>
 
 #include <algorithm>
@@ -490,10 +494,14 @@ private:
     }
 
     void Run() {
+#ifdef _WIN32
         using SetDescription = HRESULT(WINAPI*)(HANDLE, PCWSTR);
         if (auto set = reinterpret_cast<SetDescription>(
                 reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "SetThreadDescription"))))
             set(GetCurrentThread(), L"render");
+#else
+        pthread_setname_np(pthread_self(), "render");
+#endif
         for (;;) {
             Batch* b;
             {
@@ -595,7 +603,11 @@ private:
 }  // namespace
 
 std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner) {
+#ifdef _WIN32
     return std::make_unique<Threaded>(std::move(inner), false, app::Renderer::D3D12);
+#else
+    return std::make_unique<Threaded>(std::move(inner), false, app::Renderer::Vulkan);
+#endif
 }
 
 std::unique_ptr<Backend> CreateThreadedBackend(std::unique_ptr<Backend> inner, app::Renderer renderer) {

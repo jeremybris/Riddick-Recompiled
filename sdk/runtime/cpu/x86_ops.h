@@ -23,7 +23,16 @@ typedef double __attribute__((aligned(1), may_alias)) x86_f64u;
 
 // The recompiled code is built on the player's PC into a DLL beside the executable (app/game_code.cpp). The executable
 // exports the runtime and its overrides, which the DLL imports; a function with no override links to its body.
+#ifndef _WIN32
+// Linux: the code is <exe>.so, opened with dlopen. What it calls in the executable it finds among the executable's
+// exported symbols, and a function the executable overrides is left to that lookup by the link (app/game_code.cpp).
+#define X86_HOST_API __attribute__((visibility("default")))
+#define X86_HOST_EXPORT __attribute__((visibility("default")))
 #ifdef X86_GAME_CODE
+#define X86_WEAK_FUNC(name, impl) \
+    extern "C" void name(X86Context& __restrict ctx, uint8_t* base) __attribute__((weak, alias(#impl)));
+#endif
+#elif defined(X86_GAME_CODE)
 #define X86_HOST_API __declspec(dllimport)
 #define X86_HOST_EXPORT
 #define X86_WEAK_FUNC(name, impl) __pragma(comment(linker, "/alternatename:" #name "=" #impl))

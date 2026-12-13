@@ -41,7 +41,7 @@ add_xbe_image(Riddick default.xbe game.toml ${GAME_PARTITIONS} game)
 # Intel XeSS (third_party/xess: Intel's SDK release unpacked). The renderer takes the headers and loads libxess.dll
 # from beside the executable when the Upscaler setting asks for it; without the folder the setting does nothing.
 set(XESS_DIR ${CMAKE_CURRENT_SOURCE_DIR}/third_party/xess)
-if(EXISTS ${XESS_DIR}/inc/xess/xess_d3d12.h)
+if(WIN32 AND EXISTS ${XESS_DIR}/inc/xess/xess_d3d12.h)
     target_include_directories(Riddick SYSTEM PRIVATE ${XESS_DIR}/inc)
     target_compile_definitions(Riddick PRIVATE XBE_XESS=1)
     add_custom_command(TARGET Riddick POST_BUILD

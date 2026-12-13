@@ -77,6 +77,9 @@ const app::GameInfo app::kGame = {
     .save = nullptr,                      // writes more into it
     .init = [] {
         kernel::g_hide_file = SeeIntroVideo;
+#ifndef _WIN32
+        gpu::g_upscaler = 0;  // FSR and XeSS are the Direct3D 12 renderer's: Linux draws with Vulkan
+#endif
         if (g_widescreen_setting) app::g_widescreen = g_widescreen_setting == 2;
     },                      // after the settings load, before the window and boot
     .loaded = [] { RiddickRecompMenuInit(); RiddickProfileInit(); },                    // image in memory, before its entry point runs

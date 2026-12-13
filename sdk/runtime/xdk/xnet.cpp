@@ -8,6 +8,9 @@
 // that have reached it. With one peer (co-op) a LAN address in an XNADDR, which only means something on its
 // owner's LAN, stands for the peer's public one: the join address on the client, the address its packets come
 // from on the host. Ports a NAT rewrote are answered on the port the peer's packets came from.
+// Linux: the same on BSD sockets. The guest keeps Winsock's numbers (errors, option names, FIONBIO, fd_set as a
+// count and an array), translated where the host call is made.
+#ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -16,6 +19,24 @@
 #endif
 #include <winsock2.h>
 #include <ws2tcpip.h>
+#else
+#include <arpa/inet.h>
+#include <fcntl.h>
+#include <ifaddrs.h>
+#include <net/if.h>
+#include <netdb.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
+#include <poll.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <sys/time.h>
+#include <unistd.h>
+
+#include <cerrno>
+#include <chrono>
+#include <optional>
+#endif
 
 #include <algorithm>
 #include <array>
@@ -27,6 +48,109 @@
 using kernel::HostPtr;
 using kernel::R32;
 using kernel::W32;
+
+#ifndef _WIN32
+// Winsock's names over BSD sockets, so the code below reads the same on both
+namespace {
+
+using SOCKET = int;
+constexpr SOCKET INVALID_SOCKET = -1;
+
+// the error numbers the guest expects, Windows' values
+constexpr int WSA_OPERATION_ABORTED = 995;
+constexpr int WSA_IO_INCOMPLETE = 996;
+constexpr int WSA_IO_PENDING = 997;
+constexpr int WSAEINTR = 10004;
+constexpr int WSAEBADF = 10009;
+constexpr int WSAEACCES = 10013;
+constexpr int WSAEFAULT = 10014;
+constexpr int WSAEINVAL = 10022;
+constexpr int WSAEMFILE = 10024;
+constexpr int WSAEWOULDBLOCK = 10035;
+constexpr int WSAEALREADY = 10037;
+constexpr int WSAENOTSOCK = 10038;
+constexpr int WSAEDESTADDRREQ = 10039;
+constexpr int WSAEMSGSIZE = 10040;
+constexpr int WSAEPROTOTYPE = 10041;
+constexpr int WSAENOPROTOOPT = 10042;
+constexpr int WSAEPROTONOSUPPORT = 10043;
+constexpr int WSAESOCKTNOSUPPORT = 10044;
+constexpr int WSAEOPNOTSUPP = 10045;
+constexpr int WSAEPFNOSUPPORT = 10046;
+constexpr int WSAEAFNOSUPPORT = 10047;
+constexpr int WSAEADDRINUSE = 10048;
+constexpr int WSAEADDRNOTAVAIL = 10049;
+constexpr int WSAENETDOWN = 10050;
+constexpr int WSAENETUNREACH = 10051;
+constexpr int WSAENETRESET = 10052;
+constexpr int WSAECONNABORTED = 10053;
+constexpr int WSAECONNRESET = 10054;
+constexpr int WSAENOBUFS = 10055;
+constexpr int WSAEISCONN = 10056;
+constexpr int WSAENOTCONN = 10057;
+constexpr int WSAESHUTDOWN = 10058;
+constexpr int WSAETIMEDOUT = 10060;
+constexpr int WSAECONNREFUSED = 10061;
+constexpr int WSAELOOP = 10062;
+constexpr int WSAENAMETOOLONG = 10063;
+constexpr int WSAEHOSTDOWN = 10064;
+constexpr int WSAEHOSTUNREACH = 10065;
+[[maybe_unused]] constexpr int WSANOTINITIALISED = 10093;
+constexpr int WSAHOST_NOT_FOUND = 11001;
+
+// an errno as the Winsock error the same failure gives
+int WsaOf(int e) {
+    switch (e) {
+        case 0: return 0;
+        case EINTR: return WSAEINTR;
+        case EBADF: return WSAEBADF;
+        case EACCES:
+        case EPERM: return WSAEACCES;
+        case EFAULT: return WSAEFAULT;
+        case EINVAL: return WSAEINVAL;
+        case EMFILE:
+        case ENFILE: return WSAEMFILE;
+        case EAGAIN: return WSAEWOULDBLOCK;       // EWOULDBLOCK is the same number
+        case EINPROGRESS: return WSAEWOULDBLOCK;  // a nonblocking connect under way, as Winsock names it
+        case EALREADY: return WSAEALREADY;
+        case ENOTSOCK: return WSAENOTSOCK;
+        case EDESTADDRREQ: return WSAEDESTADDRREQ;
+        case EMSGSIZE: return WSAEMSGSIZE;
+        case EPROTOTYPE: return WSAEPROTOTYPE;
+        case ENOPROTOOPT: return WSAENOPROTOOPT;
+        case EPROTONOSUPPORT: return WSAEPROTONOSUPPORT;
+        case ESOCKTNOSUPPORT: return WSAESOCKTNOSUPPORT;
+        case EOPNOTSUPP: return WSAEOPNOTSUPP;
+        case EPFNOSUPPORT: return WSAEPFNOSUPPORT;
+        case EAFNOSUPPORT: return WSAEAFNOSUPPORT;
+        case EADDRINUSE: return WSAEADDRINUSE;
+        case EADDRNOTAVAIL: return WSAEADDRNOTAVAIL;
+        case ENETDOWN: return WSAENETDOWN;
+        case ENETUNREACH: return WSAENETUNREACH;
+        case ENETRESET: return WSAENETRESET;
+        case ECONNABORTED: return WSAECONNABORTED;
+        case ECONNRESET:
+        case EPIPE: return WSAECONNRESET;  // a send on a stream its peer closed
+        case ENOBUFS:
+        case ENOMEM: return WSAENOBUFS;
+        case EISCONN: return WSAEISCONN;
+        case ENOTCONN: return WSAENOTCONN;
+        case ESHUTDOWN: return WSAESHUTDOWN;
+        case ETIMEDOUT: return WSAETIMEDOUT;
+        case ECONNREFUSED: return WSAECONNREFUSED;
+        case ELOOP: return WSAELOOP;
+        case ENAMETOOLONG: return WSAENAMETOOLONG;
+        case EHOSTDOWN: return WSAEHOSTDOWN;
+        case EHOSTUNREACH: return WSAEHOSTUNREACH;
+        default: return WSAEINVAL;
+    }
+}
+int WSAGetLastError() { return WsaOf(errno); }
+int closesocket(SOCKET s) { return ::close(s); }
+void Sleep(uint32_t ms) { std::this_thread::sleep_for(std::chrono::milliseconds(ms)); }
+
+}  // namespace
+#endif
 
 namespace {
 
@@ -46,7 +170,23 @@ constexpr uint32_t kFdSetMax = 64;
 constexpr uint32_t kSocketError = 0xFFFFFFFF;
 constexpr uint32_t kLinkUp = 0x01 | 0x02 | 0x08;          // active, 100 Mbps, full duplex
 constexpr uint32_t kXnAddrEthernet = 0x02 | 0x04;         // ethernet, static address
+#ifdef _WIN32
 constexpr DWORD kUdpConnReset = 0x9800000C;  // SIO_UDP_CONNRESET: off, or a send to a closed port fails the next recv
+constexpr uint32_t kFionbio = uint32_t(FIONBIO);
+constexpr int kSendFlags = 0;
+int RecvFlags(uint32_t guest) { return int(guest); }
+int SendFlags(uint32_t guest) { return int(guest); }
+#else
+// the guest's ioctlsocket commands, Winsock's numbers
+constexpr uint32_t kFionbio = 0x8004667E;
+constexpr uint32_t kFionread = 0x4004667F;
+constexpr uint32_t kSiocAtMark = 0x40047307;
+// a send on a stream its peer closed is an error, not a SIGPIPE ending the game
+constexpr int kSendFlags = MSG_NOSIGNAL;
+// MSG_OOB, MSG_PEEK and MSG_DONTROUTE have Winsock's values
+int RecvFlags(uint32_t guest) { return int(guest & (MSG_OOB | MSG_PEEK)); }
+int SendFlags(uint32_t guest) { return int(guest & (MSG_OOB | MSG_DONTROUTE)) | MSG_NOSIGNAL; }
+#endif
 constexpr int kLoopbackInstances = 8;
 
 struct Socket {
@@ -136,11 +276,25 @@ uint32_t PrimaryAddress() {
     to.sin_port = htons(53);
     to.sin_addr.s_addr = htonl(0x08080808);  // no packet is sent: connect only picks the route
     sockaddr_in me{};
-    int len = sizeof(me);
+    socklen_t len = sizeof(me);
     if (s != INVALID_SOCKET && ::connect(s, reinterpret_cast<sockaddr*>(&to), sizeof(to)) == 0 &&
         ::getsockname(s, reinterpret_cast<sockaddr*>(&me), &len) == 0 && me.sin_addr.s_addr)
         addr = me.sin_addr.s_addr;
     if (s != INVALID_SOCKET) ::closesocket(s);
+#ifndef _WIN32
+    // Linux has no route to pick without a default gateway (a LAN of consoles and PCs alone): the first
+    // interface that is up with an IPv4 address then
+    ifaddrs* list = nullptr;
+    if (addr == htonl(INADDR_LOOPBACK) && getifaddrs(&list) == 0) {
+        for (ifaddrs* i = list; i; i = i->ifa_next) {
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET) continue;
+            if (!(i->ifa_flags & IFF_UP) || (i->ifa_flags & IFF_LOOPBACK)) continue;
+            addr = reinterpret_cast<sockaddr_in*>(i->ifa_addr)->sin_addr.s_addr;
+            break;
+        }
+        freeifaddrs(list);
+    }
+#endif
     return addr;
 }
 
@@ -148,8 +302,10 @@ void Pump();
 
 void Init() {
     std::call_once(g_init, [] {
+#ifdef _WIN32
         WSADATA wsa;
         WSAStartup(MAKEWORD(2, 2), &wsa);
+#endif
         g_instance = app::Instance();
         g_local = g_instance ? htonl(0x7F000000u | uint32_t(g_instance)) : PrimaryAddress();
         LOGI("xnet: %s address %s", g_instance ? "loopback instance" : "LAN", Ip(g_local).c_str());
@@ -183,6 +339,7 @@ void Signal(uint32_t event) {
     if (auto o = kernel::FromHandle(event)) kernel::SetEvent(*o);
 }
 
+#ifdef _WIN32
 bool Wait(SOCKET s, bool write, int ms) {
     fd_set f;
     FD_ZERO(&f);
@@ -190,6 +347,12 @@ bool Wait(SOCKET s, bool write, int ms) {
     timeval tv{ms / 1000, (ms % 1000) * 1000};
     return ::select(0, write ? nullptr : &f, write ? &f : nullptr, nullptr, &tv) > 0;
 }
+#else
+bool Wait(SOCKET s, bool write, int ms) {
+    pollfd f{s, short(write ? POLLOUT : POLLIN), 0};
+    return ::poll(&f, 1, ms) > 0;
+}
+#endif
 
 std::vector<Span> Spans(uint32_t bufs, uint32_t count) {
     std::vector<Span> v;
@@ -201,10 +364,14 @@ std::vector<Span> Spans(uint32_t bufs, uint32_t count) {
 int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from, uint32_t fromlen, int& err) {
     thread_local std::vector<uint8_t> buf(65536);
     sockaddr_in src{};
-    int sl = sizeof(src);
-    int n = ::recvfrom(s, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0, reinterpret_cast<sockaddr*>(&src), &sl);
+    socklen_t sl = sizeof(src);
+    int n = int(::recvfrom(s, reinterpret_cast<char*>(buf.data()), int(buf.size()), 0, reinterpret_cast<sockaddr*>(&src), &sl));
     if (n < 0) {
         err = HostError();
+#ifndef _WIN32
+        // Linux's form of the same reply, on a connected UDP socket; no stream's recv fails with it
+        if (err == WSAECONNREFUSED) err = WSAEWOULDBLOCK;
+#endif
         if (err != WSAEWOULDBLOCK) LOG_FIRST(20, "xnet: recv %X failed (%d)", sock, err);
         return -1;
     }
@@ -231,8 +398,39 @@ int Recv(uint32_t sock, SOCKET s, const std::vector<Span>& spans, uint32_t from,
     return done;
 }
 
+#ifndef _WIN32
+// Linux sends 255.255.255.255 by the default route and fails without one: each interface's own broadcast
+// address then, so a LAN with no gateway still finds its games
+int BroadcastEachInterface(SOCKET s, const uint8_t* data, int len, uint16_t port) {
+    ifaddrs* list = nullptr;
+    if (getifaddrs(&list) != 0) return -1;
+    int sent = -1;
+    for (ifaddrs* i = list; i; i = i->ifa_next) {
+        if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET || !i->ifa_broadaddr) continue;
+        if (!(i->ifa_flags & IFF_UP) || !(i->ifa_flags & IFF_BROADCAST)) continue;
+        sockaddr_in d = *reinterpret_cast<sockaddr_in*>(i->ifa_broadaddr);
+        d.sin_family = AF_INET;
+        d.sin_port = port;
+        if (::sendto(s, data, size_t(len), kSendFlags, reinterpret_cast<const sockaddr*>(&d), sizeof(d)) >= 0) sent = len;
+    }
+    freeifaddrs(list);
+    if (sent < 0) errno = ENETUNREACH;
+    return sent;
+}
+#endif
+
 int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
+#ifdef _WIN32
     if (!to) return ::send(s, reinterpret_cast<const char*>(data), len, 0);
+#else
+    if (!to) {
+        ssize_t n = ::send(s, data, size_t(len), kSendFlags);
+        // a port unreachable reply from an earlier send on a connected UDP socket: Linux fails one send with
+        // it and sends nothing, Windows (SIO_UDP_CONNRESET off) sends
+        if (n < 0 && errno == ECONNREFUSED) n = ::send(s, data, size_t(len), kSendFlags);
+        return int(n);
+    }
+#endif
     sockaddr_in d = *to;
     if (d.sin_addr.s_addr == INADDR_BROADCAST) {
         std::vector<sockaddr_in> also;
@@ -249,7 +447,7 @@ int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
             }
         }
         for (const sockaddr_in& a : also)
-            ::sendto(s, reinterpret_cast<const char*>(data), len, 0, reinterpret_cast<const sockaddr*>(&a), sizeof(a));
+            ::sendto(s, reinterpret_cast<const char*>(data), len, kSendFlags, reinterpret_cast<const sockaddr*>(&a), sizeof(a));
     } else {
         std::lock_guard<std::mutex> lock(g_nat_lock);
         auto it = g_nat.find(NatKey(d.sin_addr.s_addr, d.sin_port));
@@ -259,11 +457,18 @@ int SendOnce(SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
         for (int i = 1; i <= kLoopbackInstances; i++) {
             if (i == g_instance) continue;
             d.sin_addr.s_addr = htonl(0x7F000000u | uint32_t(i));
-            ::sendto(s, reinterpret_cast<const char*>(data), len, 0, reinterpret_cast<sockaddr*>(&d), sizeof(d));
+            ::sendto(s, reinterpret_cast<const char*>(data), len, kSendFlags, reinterpret_cast<sockaddr*>(&d), sizeof(d));
         }
         return len;
     }
+#ifdef _WIN32
     return ::sendto(s, reinterpret_cast<const char*>(data), len, 0, reinterpret_cast<const sockaddr*>(&d), sizeof(d));
+#else
+    int n = int(::sendto(s, data, size_t(len), kSendFlags, reinterpret_cast<const sockaddr*>(&d), sizeof(d)));
+    if (n < 0 && (errno == ENETUNREACH || errno == EHOSTUNREACH) && d.sin_addr.s_addr == INADDR_BROADCAST)
+        n = BroadcastEachInterface(s, data, len, d.sin_port);
+    return n;
+#endif
 }
 
 int Send(uint32_t sock, SOCKET s, const uint8_t* data, int len, const sockaddr_in* to) {
@@ -301,6 +506,7 @@ bool TryComplete(PendingRecv& p) {
     return true;
 }
 
+#ifdef _WIN32
 void Pump() {
     for (;;) {
         fd_set set;
@@ -332,6 +538,40 @@ void Pump() {
         }
     }
 }
+#else
+// Linux: the same with poll
+void Pump() {
+    std::vector<pollfd> fds;
+    for (;;) {
+        fds.clear();
+        {
+            std::lock_guard<std::mutex> lock(g_lock);
+            for (auto& p : g_pending) {
+                auto it = g_sockets.find(p.sock);
+                if (it != g_sockets.end()) fds.push_back({it->second.s, POLLIN, 0});
+            }
+        }
+        if (fds.empty()) {
+            Sleep(1);
+            continue;
+        }
+        if (::poll(fds.data(), nfds_t(fds.size()), 2) <= 0) {
+            Sleep(1);
+            continue;
+        }
+        std::lock_guard<std::mutex> lock(g_lock);
+        for (size_t i = 0; i < g_pending.size();) {
+            auto it = g_sockets.find(g_pending[i].sock);
+            bool ready = it == g_sockets.end();
+            for (size_t j = 0; !ready && j < fds.size(); j++) ready = fds[j].fd == it->second.s && fds[j].revents;
+            if (ready && TryComplete(g_pending[i]))
+                g_pending.erase(g_pending.begin() + ptrdiff_t(i));
+            else
+                i++;
+        }
+    }
+}
+#endif
 
 void OwnXnAddr(uint8_t* x) {
     std::memset(x, 0, kXnAddrSize);
@@ -460,6 +700,7 @@ HLE_STDCALL(XNetDnsRelease, 1) {
 }
 
 static uint32_t AddSocket(SOCKET s, bool udp) {
+#ifdef _WIN32
     u_long on = 1;
     ::ioctlsocket(s, FIONBIO, &on);
     if (udp) {
@@ -467,6 +708,13 @@ static uint32_t AddSocket(SOCKET s, bool udp) {
         DWORD ret = 0;
         WSAIoctl(s, kUdpConnReset, &off, sizeof(off), nullptr, 0, &ret, nullptr, nullptr);
     }
+#else
+    ::fcntl(s, F_SETFL, ::fcntl(s, F_GETFL, 0) | O_NONBLOCK);
+    ::fcntl(s, F_SETFD, FD_CLOEXEC);
+    // Windows binds a listening port again while its last connections linger, Linux only with this
+    int on = 1;
+    if (!udp) ::setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on));
+#endif
     std::lock_guard<std::mutex> lock(g_lock);
     uint32_t id = g_next_socket;
     g_next_socket += 4;
@@ -507,35 +755,203 @@ HLE_STDCALL(ioctlsocket, 3) {
     std::lock_guard<std::mutex> lock(g_lock);
     auto it = g_sockets.find(a[0]);
     if (it == g_sockets.end()) return Fail(WSAENOTSOCK);
-    if (a[1] == uint32_t(FIONBIO)) {
+    if (a[1] == kFionbio) {
         it->second.nonblocking = R32(a[2]) != 0;
         return 0;
     }
+#ifdef _WIN32
     u_long v = R32(a[2]);
     if (::ioctlsocket(it->second.s, long(a[1]), &v) != 0) return Fail(HostError());
     W32(a[2], uint32_t(v));
+#else
+    int v = 0;
+    if (a[1] != kFionread && a[1] != kSiocAtMark) return Fail(WSAEINVAL);
+    if (::ioctl(it->second.s, a[1] == kFionread ? FIONREAD : SIOCATMARK, &v) != 0) return Fail(HostError());
+    W32(a[2], uint32_t(v));
+#endif
     return 0;
 }
+#ifndef _WIN32
+namespace {
+
+// a guest socket option on Linux. The guest's levels and names are Winsock's: SOL_SOCKET is 0xFFFF and the SO_
+// names are its own, a time is a count of milliseconds, a linger two 16 bit fields, a flag may be one byte.
+enum class OptKind {
+    Int,         // a 32 bit value
+    Flag,        // zero or not
+    Linger,      // l_onoff, l_linger as 16 bit fields
+    DontLinger,  // the reverse of the linger's l_onoff
+    TimeMs,      // milliseconds, a timeval on Linux
+    Error,       // SO_ERROR: an errno read as its Winsock number
+    DontFrag,    // IP_DONTFRAGMENT: path MTU discovery on Linux
+    Raw,         // the same bytes on both (in_addr, ip_mreq)
+    None,        // nothing on Linux to set: accepted, reads as zero
+};
+struct Opt {
+    int level, name;
+    OptKind kind;
+};
+
+std::optional<Opt> HostOption(uint32_t level, uint32_t name) {
+    if (level == 0xFFFF) {  // SOL_SOCKET
+        switch (name) {
+            case 0x0001: return Opt{SOL_SOCKET, SO_DEBUG, OptKind::Flag};
+            case 0x0002: return Opt{SOL_SOCKET, SO_ACCEPTCONN, OptKind::Flag};
+            case 0x0004: return Opt{SOL_SOCKET, SO_REUSEADDR, OptKind::Flag};
+            case 0x0008: return Opt{SOL_SOCKET, SO_KEEPALIVE, OptKind::Flag};
+            case 0x0010: return Opt{SOL_SOCKET, SO_DONTROUTE, OptKind::Flag};
+            case 0x0020: return Opt{SOL_SOCKET, SO_BROADCAST, OptKind::Flag};
+            case 0x0040: return Opt{0, 0, OptKind::None};  // SO_USELOOPBACK
+            case 0x0080: return Opt{SOL_SOCKET, SO_LINGER, OptKind::Linger};
+            case 0x0100: return Opt{SOL_SOCKET, SO_OOBINLINE, OptKind::Flag};
+            case 0xFF7F: return Opt{SOL_SOCKET, SO_LINGER, OptKind::DontLinger};
+            case 0xFFFB: return Opt{0, 0, OptKind::None};  // SO_EXCLUSIVEADDRUSE: Linux shares no bound port unasked
+            case 0x1001: return Opt{SOL_SOCKET, SO_SNDBUF, OptKind::Int};
+            case 0x1002: return Opt{SOL_SOCKET, SO_RCVBUF, OptKind::Int};
+            case 0x1003: return Opt{SOL_SOCKET, SO_SNDLOWAT, OptKind::Int};
+            case 0x1004: return Opt{SOL_SOCKET, SO_RCVLOWAT, OptKind::Int};
+            case 0x1005: return Opt{SOL_SOCKET, SO_SNDTIMEO, OptKind::TimeMs};
+            case 0x1006: return Opt{SOL_SOCKET, SO_RCVTIMEO, OptKind::TimeMs};
+            case 0x1007: return Opt{SOL_SOCKET, SO_ERROR, OptKind::Error};
+            case 0x1008: return Opt{SOL_SOCKET, SO_TYPE, OptKind::Int};  // SOCK_STREAM and SOCK_DGRAM are 1 and 2 on both
+        }
+    } else if (level == 6) {  // IPPROTO_TCP
+        if (name == 0x0001) return Opt{IPPROTO_TCP, TCP_NODELAY, OptKind::Flag};
+    } else if (level == 0) {  // IPPROTO_IP, the names of ws2tcpip.h
+        switch (name) {
+            case 3: return Opt{IPPROTO_IP, IP_TOS, OptKind::Int};
+            case 4: return Opt{IPPROTO_IP, IP_TTL, OptKind::Int};
+            case 9: return Opt{IPPROTO_IP, IP_MULTICAST_IF, OptKind::Raw};
+            case 10: return Opt{IPPROTO_IP, IP_MULTICAST_TTL, OptKind::Int};
+            case 11: return Opt{IPPROTO_IP, IP_MULTICAST_LOOP, OptKind::Flag};
+            case 12: return Opt{IPPROTO_IP, IP_ADD_MEMBERSHIP, OptKind::Raw};
+            case 13: return Opt{IPPROTO_IP, IP_DROP_MEMBERSHIP, OptKind::Raw};
+            case 14: return Opt{IPPROTO_IP, IP_MTU_DISCOVER, OptKind::DontFrag};
+        }
+    }
+    return std::nullopt;
+}
+
+// false with errno set
+bool SetOption(SOCKET s, const Opt& o, uint32_t ptr, uint32_t len) {
+    if (o.kind == OptKind::None) return true;
+    if (!ptr || !len) {
+        errno = EFAULT;
+        return false;
+    }
+    if (o.kind == OptKind::Raw) return ::setsockopt(s, o.level, o.name, HostPtr(ptr), socklen_t(len)) == 0;
+    // a flag may come as one byte
+    uint32_t value = len >= 4 ? R32(ptr) : kernel::G<uint8_t>(ptr);
+    switch (o.kind) {
+        case OptKind::Linger: {
+            if (len < 4) {
+                errno = EFAULT;
+                return false;
+            }
+            linger l{int(value & 0xFFFF), int(value >> 16)};
+            return ::setsockopt(s, o.level, o.name, &l, sizeof(l)) == 0;
+        }
+        case OptKind::DontLinger: {
+            linger l{};
+            socklen_t n = sizeof(l);
+            ::getsockopt(s, o.level, o.name, &l, &n);
+            l.l_onoff = value ? 0 : 1;
+            return ::setsockopt(s, o.level, o.name, &l, sizeof(l)) == 0;
+        }
+        case OptKind::TimeMs: {
+            timeval tv{};
+            tv.tv_sec = time_t(value / 1000);
+            tv.tv_usec = suseconds_t(value % 1000) * 1000;
+            return ::setsockopt(s, o.level, o.name, &tv, sizeof(tv)) == 0;
+        }
+        default: break;
+    }
+    int v = int(value);
+    if (o.kind == OptKind::Flag) v = value != 0;
+    if (o.kind == OptKind::DontFrag) v = value ? IP_PMTUDISC_DO : IP_PMTUDISC_DONT;
+    return ::setsockopt(s, o.level, o.name, &v, sizeof(v)) == 0;
+}
+
+// the Winsock error, 0 when read; len is the guest's buffer and then the bytes written
+int GetOption(SOCKET s, const Opt& o, uint32_t ptr, uint32_t& len) {
+    if (!ptr) return WSAEFAULT;
+    if (o.kind == OptKind::Raw) {
+        socklen_t n = socklen_t(len);
+        if (::getsockopt(s, o.level, o.name, HostPtr(ptr), &n) != 0) return WSAGetLastError();
+        len = uint32_t(n);
+        return 0;
+    }
+    uint32_t value = 0;
+    if (o.kind == OptKind::Linger || o.kind == OptKind::DontLinger) {
+        linger l{};
+        socklen_t n = sizeof(l);
+        if (::getsockopt(s, o.level, o.name, &l, &n) != 0) return WSAGetLastError();
+        value = o.kind == OptKind::DontLinger ? uint32_t(!l.l_onoff)
+                                              : uint32_t(l.l_onoff ? 1 : 0) | uint32_t(l.l_linger & 0xFFFF) << 16;
+        if (o.kind == OptKind::Linger && len < 4) return WSAEFAULT;
+    } else if (o.kind == OptKind::TimeMs) {
+        timeval tv{};
+        socklen_t n = sizeof(tv);
+        if (::getsockopt(s, o.level, o.name, &tv, &n) != 0) return WSAGetLastError();
+        value = uint32_t(tv.tv_sec * 1000 + tv.tv_usec / 1000);
+    } else if (o.kind != OptKind::None) {
+        int v = 0;
+        socklen_t n = sizeof(v);
+        if (::getsockopt(s, o.level, o.name, &v, &n) != 0) return WSAGetLastError();
+        value = uint32_t(v);
+        if (o.kind == OptKind::Flag) value = v != 0;
+        if (o.kind == OptKind::Error) value = uint32_t(WsaOf(v));
+        if (o.kind == OptKind::DontFrag) value = v == IP_PMTUDISC_DO;
+    }
+    if (len >= 4) {
+        W32(ptr, value);
+        len = 4;
+    } else if (len >= 1) {
+        kernel::G<uint8_t>(ptr) = uint8_t(value);
+        len = 1;
+    } else {
+        return WSAEFAULT;
+    }
+    return 0;
+}
+
+}  // namespace
+#endif
+
 HLE_STDCALL(setsockopt, 5) {
     Socket k = Find(a[0]);
     if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
+#ifndef _WIN32
+    std::optional<Opt> o = HostOption(a[1], a[2]);
+    if (!o) errno = ENOPROTOOPT;
+    if (o && SetOption(k.s, *o, a[3], a[4])) return 0;
+#else
     if (::setsockopt(k.s, int(a[1]), int(a[2]), static_cast<const char*>(HostPtr(a[3])), int(a[4])) == 0) return 0;
+#endif
     LOG_FIRST(10, "xnet: setsockopt %X level %X option %X ignored (%d)", a[0], a[1], a[2], WSAGetLastError());
     return 0;
 }
 HLE_STDCALL(getsockopt, 5) {
     Socket k = Find(a[0]);
     if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
+#ifdef _WIN32
     int len = int(R32(a[4]));
     if (::getsockopt(k.s, int(a[1]), int(a[2]), static_cast<char*>(HostPtr(a[3])), &len) != 0) return Fail(WSAGetLastError());
     W32(a[4], uint32_t(len));
+#else
+    std::optional<Opt> o = HostOption(a[1], a[2]);
+    if (!o) return Fail(WSAENOPROTOOPT);
+    uint32_t len = R32(a[4]);
+    if (int e = GetOption(k.s, *o, a[3], len)) return Fail(e);
+    W32(a[4], len);
+#endif
     return 0;
 }
 HLE_STDCALL(getsockname, 3) {
     Socket k = Find(a[0]);
     if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
     sockaddr_in me{};
-    int len = sizeof(me);
+    socklen_t len = sizeof(me);
     if (::getsockname(k.s, reinterpret_cast<sockaddr*>(&me), &len) != 0) return Fail(HostError());
     std::memcpy(HostPtr(a[1]), &me, sizeof(me));
     W32(a[2], sizeof(me));
@@ -553,7 +969,7 @@ HLE_STDCALL(bind, 3) {
     }
     LOGI("xnet: bind %X to %s", a[0], Addr(at).c_str());
     sockaddr_in me{};
-    int len = sizeof(me);
+    socklen_t len = sizeof(me);
     ::getsockname(k.s, reinterpret_cast<sockaddr*>(&me), &len);
     std::lock_guard<std::mutex> lock(g_lock);
     if (auto it = g_sockets.find(a[0]); it != g_sockets.end()) it->second.port = me.sin_port;
@@ -567,8 +983,12 @@ HLE_STDCALL(connect, 3) {
     int e = HostError();
     if (e != WSAEWOULDBLOCK || k.nonblocking) return Fail(e);
     if (!Wait(k.s, true, 10000)) return Fail(WSAETIMEDOUT);
-    int err = 0, len = sizeof(err);
+    int err = 0;
+    socklen_t len = sizeof(err);
     ::getsockopt(k.s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &len);
+#ifndef _WIN32
+    err = WsaOf(err);  // an errno
+#endif
     return err ? Fail(err) : 0;
 }
 HLE_STDCALL(listen, 2) {
@@ -581,7 +1001,7 @@ HLE_STDCALL(accept, 3) {
         Socket k = Find(a[0]);
         if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
         sockaddr_in from{};
-        int len = sizeof(from);
+        socklen_t len = sizeof(from);
         SOCKET s = ::accept(k.s, reinterpret_cast<sockaddr*>(&from), &len);
         if (s != INVALID_SOCKET) {
             if (a[1]) std::memcpy(HostPtr(a[1]), &from, sizeof(from));
@@ -597,6 +1017,7 @@ HLE_STDCALL(accept, 3) {
         Wait(k.s, false, 50);
     }
 }
+#ifdef _WIN32
 HLE_STDCALL(select, 5) {
     uint32_t guest[3] = {a[1], a[2], a[3]};
     fd_set host[3];
@@ -638,6 +1059,84 @@ HLE_STDCALL(select, 5) {
     }
     return uint32_t(r);
 }
+#else
+// Linux: poll, read as Winsock's select reads a socket. A stream its peer closed is readable, a connect that
+// failed is in the except set and not the write set, a UDP socket's port unreachable reply is nothing at all.
+HLE_STDCALL(select, 5) {
+    uint32_t guest[3] = {a[1], a[2], a[3]};
+    constexpr short kWant[3] = {POLLIN, POLLOUT, POLLPRI};
+    struct Used {
+        uint32_t id;
+        size_t at;  // in fds
+    };
+    std::vector<Used> used[3];
+    std::vector<pollfd> fds;
+    std::vector<bool> udp;
+    for (int i = 0; i < 3; i++) {
+        if (!guest[i]) continue;
+        uint32_t n = std::min(R32(guest[i]), kFdSetMax);
+        for (uint32_t j = 0; j < n; j++) {
+            uint32_t id = R32(guest[i] + 4 + 4 * j);
+            Socket k = Find(id);
+            if (k.s == INVALID_SOCKET) continue;
+            size_t at = 0;
+            while (at < fds.size() && fds[at].fd != k.s) at++;
+            if (at == fds.size()) {
+                fds.push_back({k.s, 0, 0});
+                udp.push_back(k.udp);
+            }
+            fds[at].events |= kWant[i];
+            used[i].push_back({id, at});
+        }
+    }
+    // the guest's timeval is two 32 bit fields; none waits without end
+    int64_t ms = -1;
+    if (a[4]) ms = std::max<int64_t>(0, int64_t(int32_t(R32(a[4]))) * 1000 + (int64_t(int32_t(R32(a[4] + 4))) + 999) / 1000);
+    auto ready = [&](int set, size_t at) {
+        short re = fds[at].revents;
+        if (udp[at]) return (re & kWant[set]) != 0;
+        if (set == 0) return (re & (POLLIN | POLLHUP)) != 0;
+        if (set == 1) return (re & POLLOUT) != 0 && !(re & (POLLERR | POLLHUP));
+        return (re & (POLLPRI | POLLERR)) != 0;
+    };
+    int r = 0;
+    if (fds.empty()) {
+        if (a[4]) Sleep(uint32_t(std::min<int64_t>(ms, 0x7FFFFFFF)));
+    } else {
+        auto end = std::chrono::steady_clock::now() + std::chrono::milliseconds(std::max<int64_t>(ms, 0));
+        for (;;) {
+            int wait = -1;
+            if (ms >= 0) {
+                auto left = std::chrono::duration_cast<std::chrono::milliseconds>(end - std::chrono::steady_clock::now()).count();
+                wait = int(std::clamp<int64_t>(left, 0, 0x7FFFFFFF));
+            }
+            int n = ::poll(fds.data(), nfds_t(fds.size()), wait);
+            if (n < 0 && errno == EINTR) continue;
+            if (n < 0) return Fail(HostError());
+            for (int i = 0; i < 3; i++)
+                for (const Used& u : used[i]) r += ready(i, u.at);
+            if (r || n == 0 || wait == 0) break;
+            // poll woke for something Winsock does not report: a UDP socket's error is read off so it does not
+            // wake the next poll, and the wait goes on
+            for (size_t at = 0; at < fds.size(); at++) {
+                if (!udp[at] || !(fds[at].revents & POLLERR)) continue;
+                int err = 0;
+                socklen_t len = sizeof(err);
+                ::getsockopt(fds[at].fd, SOL_SOCKET, SO_ERROR, &err, &len);
+            }
+            Sleep(1);
+        }
+    }
+    for (int i = 0; i < 3; i++) {
+        if (!guest[i]) continue;
+        uint32_t k = 0;
+        for (const Used& u : used[i])
+            if (r && ready(i, u.at)) W32(guest[i] + 4 + 4 * k++, u.id);
+        W32(guest[i], k);
+    }
+    return uint32_t(r);
+}
+#endif
 
 HLE_STDCALL(recvfrom, 6) {
     std::vector<Span> spans{{a[1], a[2]}};
@@ -660,7 +1159,7 @@ HLE_STDCALL(recv, 4) {
     for (;;) {
         Socket k = Find(a[0]);
         if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
-        int n = ::recv(k.s, static_cast<char*>(HostPtr(a[1])), int(a[2]), int(a[3]));
+        int n = int(::recv(k.s, static_cast<char*>(HostPtr(a[1])), int(a[2]), RecvFlags(a[3])));
         if (n >= 0) return uint32_t(n);
         int e = WSAGetLastError();
         if (e != WSAEWOULDBLOCK || k.nonblocking) return Fail(e);
@@ -671,7 +1170,7 @@ HLE_STDCALL(send, 4) {
     for (;;) {
         Socket k = Find(a[0]);
         if (k.s == INVALID_SOCKET) return Fail(WSAENOTSOCK);
-        int n = ::send(k.s, static_cast<const char*>(HostPtr(a[1])), int(a[2]), int(a[3]));
+        int n = int(::send(k.s, static_cast<const char*>(HostPtr(a[1])), int(a[2]), SendFlags(a[3])));
         if (n >= 0) return uint32_t(n);
         int e = WSAGetLastError();
         if (e != WSAEWOULDBLOCK || k.nonblocking) return Fail(e);
