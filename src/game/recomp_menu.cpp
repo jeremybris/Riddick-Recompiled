@@ -26,6 +26,7 @@
 #include <vector>
 
 #include "app/app.h"
+#include "common/language.h"
 #include "core/log.h"
 #include "gpu/backend.h"
 #include "gpu/shaders.h"
@@ -237,6 +238,10 @@ const Setting kSettings[] = {
     {"RECOMP_HDRBRIGHT", "HDR Brightness", kHdrSteps, "100", "400",
      [] { return (std::clamp(int(gpu::g_hdr_paper), kHdrLow, kHdrLow + kHdrStep * kHdrSteps) - kHdrLow + kHdrStep / 2) / kHdrStep; },
      [](int v) { gpu::g_hdr_paper = uint32_t(kHdrLow + kHdrStep * std::clamp(v, 0, kHdrSteps)); }, 1},
+    // the language the game plays in (common/language.h), in the list's order; its name is the note under it. The
+    // game reads it when it starts.
+    {"RECOMP_LANGUAGE", "Language", kRiddickLanguageCount - 1, "", "", [] { return g_language; },
+     [](int v) { g_language = std::clamp(v, 0, kRiddickLanguageCount - 1); }, 1},
 };
 
 // ---- the page ------------------------------------------------------------------------------------------------------
@@ -296,7 +301,7 @@ bool AddPage(Node& root) {
         page.Set("ACCELLERATOR_1", "gui_cancel,,cg_prevmenu");
         page.Set("ACCELLERATOR_2", "gui_back,,cg_prevmenu");
         Window(page, "CubeText", "0, 2, 20, 2").Add("TEXT", "nc, Recomp");
-        int y = number ? 5 : 4;  // the first page starts a row higher: its note takes two rows
+        int y = 4;  // a row above options_game's first: the notes under the settings need the room
         for (const Setting& s : kSettings) {
             if (s.page != number) continue;
             int cells = std::max(s.steps + 1, 3), x = 10 - cells / 2 - (cells & 1 ? 1 : 0);
@@ -308,8 +313,8 @@ bool AddPage(Node& root) {
             Node& m = Window(page, "CubeOptionMeter", Rgn(x, y + 1, cells, 1));
             m.Add("OPTION", s.option);
             if (s.steps != 1) m.Add("MAX", std::to_string(s.steps));
-            Window(page, "CubeText", Rgn(x - 3, y + 1, 3, 1)).Add("TEXT", std::string("s, ") + s.low);
-            Window(page, "CubeText", Rgn(x + cells, y + 1, 3, 1)).Add("TEXT", std::string("s, ") + s.high);
+            if (*s.low) Window(page, "CubeText", Rgn(x - 3, y + 1, 3, 1)).Add("TEXT", std::string("s, ") + s.low);
+            if (*s.high) Window(page, "CubeText", Rgn(x + cells, y + 1, 3, 1)).Add("TEXT", std::string("s, ") + s.high);
             y += 2;
         }
         if (number == 0) {
@@ -320,9 +325,10 @@ bool AddPage(Node& root) {
             more.Add("TEXT", "nc, More");
             more.Add("SCRIPT_PRESSED", "cg_submenu \"options_recomp2\"");
         } else {
-            Window(page, "CubeText", "0, 17, 20, 1").Add("TEXT", "s, Upscaler: Off, FSR, XeSS");
-            Window(page, "CubeText", "0, 18, 20, 1").Add("TEXT", "s, Preset: Performance, Balanced,");
-            Window(page, "CubeText", "0, 19, 20, 1").Add("TEXT", "s, Quality, Full Size");
+            // the note under Language: the game lays out "Language:", the host writes the chosen one's name after it
+            Window(page, "CubeText", "0, 17, 20, 1").Add("TEXT", "s, Language:");
+            Window(page, "CubeText", "0, 18, 20, 1").Add("TEXT", "s, Upscaler: Off, FSR, XeSS");
+            Window(page, "CubeText", "0, 19, 20, 1").Add("TEXT", "s, Preset: Perf/Balanced/Quality/Full");
         }
         root.kids.push_back(std::move(page));
     }
@@ -390,44 +396,35 @@ uint32_t Virtual(X86Context& ctx, uint32_t object, uint32_t index, std::initiali
 // a character at a time by 0x1BD740 (row in ecx, column in half tiles in eax; arguments: menu, character, tiny,
 // flags). The note is two rows of small text saying the settings in force, so the host writes it with the same
 // function: when the game has laid out the "Mode:" the page's file has there, and after every change of a setting.
-constexpr uint32_t kPutChar = 0x1BD740, kCells = 0x114, kCellSize = 6, kNoteRows = 2;
+// The second page has such a note too: the name of the language chosen, under the Language setting.
+constexpr uint32_t kPutChar = 0x1BD740, kCells = 0x114, kCellSize = 6, kMaxNoteRows = 2;
+enum { kModeNote, kLanguageNote, kNoteKinds };
+constexpr struct {
+    const char* mark;  // what the page's file has there, in small text
+    uint32_t rows;
+} kNotes[kNoteKinds] = {{"Mode:", 2}, {"Language:", 1}};
 
 struct Note {
     uint32_t menu = 0, vtable = 0, row = 0, col = 0, tiny = 0, flags = 0;
+    int kind = 0;
     uint16_t first = 0;                     // the glyph of the note's first character, while the page lives
-    uint8_t blank[kNoteRows * 20 * kCellSize]{};  // the note's rows before any text
+    uint8_t blank[kMaxNoteRows * 20 * kCellSize]{};  // the note's rows before any text
 };
-Note g_note, g_seen;  // the note of the page that lives, and one whose first characters are being laid out
+Note g_notes[kNoteKinds], g_seen;  // the notes of the pages that live, and one whose first characters are being laid out
 int g_seen_chars = 0;
 bool g_writing = false;
 
 uint32_t NoteCell(const Note& n) { return n.menu + kCells + (n.row * 20 + n.col / 2) * kCellSize; }
 
-void WriteNote(X86Context& ctx) {
-    const Note& n = g_note;
+void WriteLines(X86Context& ctx, Note& n, const char (*lines)[64]) {
     // the page may be gone: its object and the note's first tile have to be as they were left
     if (!n.menu || kernel::R32(n.menu) != n.vtable) return;
-    uint32_t cell = NoteCell(n);
+    uint32_t cell = NoteCell(n), rows = kNotes[n.kind].rows;
     if ((kernel::R16(cell) & 0xFF) != 2 || kernel::R16(cell + 2 + (n.col & 1) * 2) != n.first) return;
-
-    const app::Settings& set = app::Get();
-    const char* mode = set.display_mode == app::DisplayMode::Windowed     ? "Windowed"
-                       : set.display_mode == app::DisplayMode::Borderless ? "Windowed Fullscreen"
-                                                                          : "Fullscreen";
-    static const char* const kUpscalers[] = {"", "FSR", "XeSS"};
-    static const char* const kPresets[] = {"Performance", "Balanced", "Quality", "Full Size"};
-    char lines[kNoteRows][64];
-    std::snprintf(lines[0], sizeof(lines[0]), "Mode: %u%%, %s,", unsigned(set.render_percent), mode);
-    if (gpu::g_upscaler == 0)
-        std::snprintf(lines[1], sizeof(lines[1]), "Upscaler Off");
-    else
-        std::snprintf(lines[1], sizeof(lines[1]), "%s %s", kUpscalers[std::min<uint32_t>(gpu::g_upscaler, 2)],
-                      kPresets[std::min<uint32_t>(gpu::g_upscale_preset, 3)]);
-
-    std::memcpy(kernel::HostPtr(n.menu + kCells + n.row * 20 * kCellSize), n.blank, sizeof(n.blank));
+    std::memcpy(kernel::HostPtr(n.menu + kCells + n.row * 20 * kCellSize), n.blank, rows * 20 * kCellSize);
     X86Context kept = ctx;
     g_writing = true;
-    for (uint32_t r = 0; r < kNoteRows; r++) {
+    for (uint32_t r = 0; r < rows; r++) {
         for (uint32_t i = 0; lines[r][i] && n.col + i < 40; i++) {
             ctx.ecx = n.row + r;
             ctx.eax = n.col + i;
@@ -436,7 +433,38 @@ void WriteNote(X86Context& ctx) {
     }
     g_writing = false;
     ctx = kept;
-    g_note.first = kernel::R16(cell + 2 + (n.col & 1) * 2);
+    n.first = kernel::R16(cell + 2 + (n.col & 1) * 2);
+}
+
+// what the game will do with a language: nothing for one it has no content for, and for one of its own only when
+// that content is with this copy of the game (the USA disc has the English alone)
+const char* LanguageRemark(int index) {
+    static int known[kRiddickLanguageCount];  // 0 not looked for yet, 1 there, 2 missing
+    const RiddickLanguage& l = kRiddickLanguages[index];
+    if (!l.folder) return " (not in this game)";
+    if (!known[index]) known[index] = kernel::GameFolderExists(std::string("D:\\") + l.folder) ? 1 : 2;
+    if (known[index] == 2) return " (not on this disc)";
+    return index != g_language_booted ? " (after a restart)" : "";
+}
+
+void WriteNote(X86Context& ctx) {
+    char lines[kMaxNoteRows][64] = {};
+    std::snprintf(lines[0], sizeof(lines[0]), "Language: %s%s", kRiddickLanguages[g_language].name, LanguageRemark(g_language));
+    WriteLines(ctx, g_notes[kLanguageNote], lines);
+
+    const app::Settings& set = app::Get();
+    const char* mode = set.display_mode == app::DisplayMode::Windowed     ? "Windowed"
+                       : set.display_mode == app::DisplayMode::Borderless ? "Windowed Fullscreen"
+                                                                          : "Fullscreen";
+    static const char* const kUpscalers[] = {"", "FSR", "XeSS"};
+    static const char* const kPresets[] = {"Performance", "Balanced", "Quality", "Full Size"};
+    std::snprintf(lines[0], sizeof(lines[0]), "Mode: %u%%, %s,", unsigned(set.render_percent), mode);
+    if (gpu::g_upscaler == 0)
+        std::snprintf(lines[1], sizeof(lines[1]), "Upscaler Off");
+    else
+        std::snprintf(lines[1], sizeof(lines[1]), "%s %s", kUpscalers[std::min<uint32_t>(gpu::g_upscaler, 2)],
+                      kPresets[std::min<uint32_t>(gpu::g_upscale_preset, 3)]);
+    WriteLines(ctx, g_notes[kModeNote], lines);
 }
 
 uint32_t g_names[std::size(kSettings)];  // the option names in guest memory
@@ -516,12 +544,15 @@ X86_FUNC(sub_001BC4A0) {
 // has laid that out, the page it is on is known and the host writes the rest.
 X86_EXTERN_FUNC(__imp__sub_001BD740);
 X86_FUNC(sub_001BD740) {
-    static const char kMark[] = "Mode:";
     bool whole = false;
     if (!g_writing) {
         uint32_t row = ctx.ecx, col = ctx.eax, menu = kernel::R32(ctx.esp + 4), ch = kernel::R32(ctx.esp + 8) & 0xFFFF;
         uint32_t tiny = kernel::R32(ctx.esp + 0xC);
-        if (tiny && ch == uint32_t(kMark[0]) && menu && row + kNoteRows <= 20 && col < 40) {
+        int kind = -1;
+        for (int k = 0; k < kNoteKinds; k++)
+            if (ch == uint32_t(kNotes[k].mark[0]) && row + kNotes[k].rows <= 20) kind = k;
+        if (tiny && kind >= 0 && menu && col < 40) {
+            g_seen.kind = kind;
             g_seen.menu = menu;
             g_seen.vtable = kernel::R32(menu);
             g_seen.row = row;
@@ -531,8 +562,8 @@ X86_FUNC(sub_001BD740) {
             std::memcpy(g_seen.blank, kernel::HostPtr(menu + kCells + row * 20 * kCellSize), sizeof(g_seen.blank));
             g_seen_chars = 1;
         } else if (g_seen_chars && menu == g_seen.menu && row == g_seen.row && col == g_seen.col + g_seen_chars &&
-                   ch == uint32_t(kMark[g_seen_chars])) {
-            whole = ++g_seen_chars == int(sizeof(kMark) - 1);
+                   ch == uint32_t(kNotes[g_seen.kind].mark[g_seen_chars])) {
+            whole = ++g_seen_chars == int(std::strlen(kNotes[g_seen.kind].mark));
         } else {
             g_seen_chars = 0;
         }
@@ -540,9 +571,10 @@ X86_FUNC(sub_001BD740) {
     __imp__sub_001BD740(ctx, base);
     if (whole) {
         g_seen_chars = 0;
-        g_note = g_seen;
-        g_note.first = kernel::R16(NoteCell(g_note) + 2 + (g_note.col & 1) * 2);
-        LOGI("recomp menu: note on menu %08X, row %u, column %u", g_note.menu, g_note.row, g_note.col);
+        Note& note = g_notes[g_seen.kind];
+        note = g_seen;
+        note.first = kernel::R16(NoteCell(note) + 2 + (note.col & 1) * 2);
+        LOGI("recomp menu: %s note on menu %08X, row %u, column %u", kNotes[note.kind].mark, note.menu, note.row, note.col);
         WriteNote(ctx);
     }
 }

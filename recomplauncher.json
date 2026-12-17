@@ -156,6 +156,26 @@
       "defaults": { "hdr_brightness": "200" }
     },
     {
+      "id": "language", "label": "Language", "group": "General",
+      "help": "The language the game plays in, as an Xbox console's language setting chose it. Automatic takes your system's language at the first start. The game has English, German, French, Spanish and Italian, each only when your copy of the game has that language's files (the USA disc has English alone); with any other choice it plays in English. It is read when the game starts.",
+      "choices": [
+        { "label": "Automatic", "set": { "language": "'auto'" } },
+        { "label": "English", "set": { "language": "'en'" } },
+        { "label": "Chinese", "set": { "language": "'zh'" } },
+        { "label": "Hindi", "set": { "language": "'hi'" } },
+        { "label": "Spanish", "set": { "language": "'es'" } },
+        { "label": "French", "set": { "language": "'fr'" } },
+        { "label": "Arabic", "set": { "language": "'ar'" } },
+        { "label": "Bengali", "set": { "language": "'bn'" } },
+        { "label": "Portuguese", "set": { "language": "'pt'" } },
+        { "label": "Russian", "set": { "language": "'ru'" } },
+        { "label": "Urdu", "set": { "language": "'ur'" } },
+        { "label": "German", "set": { "language": "'de'" } },
+        { "label": "Italian", "set": { "language": "'it'" } }
+      ],
+      "defaults": { "language": "'auto'" }
+    },
+    {
       "id": "skip_intro", "label": "Intro Videos", "group": "General",
       "help": "The logos when the game starts.",
       "choices": [

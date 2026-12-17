@@ -331,6 +331,13 @@ bool ReadGameFile(const std::string& xbox_path, std::vector<uint8_t>& out) {
     return true;
 }
 
+bool GameFolderExists(const std::string& xbox_path) {
+    Target t = Resolve(xbox_path, 0);
+    if (t.disc) return t.entry && t.entry->dir;
+    std::error_code ec;
+    return !t.host.empty() && fs::is_directory(t.host, ec);
+}
+
 // local change (Riddick port): a game may hide files from the title; true for an Xbox path that is to look missing
 bool (*g_hide_file)(const std::string& name) = nullptr;
 // local change (Riddick port): a game may serve a file of its own in place of one of the title's; the host path for

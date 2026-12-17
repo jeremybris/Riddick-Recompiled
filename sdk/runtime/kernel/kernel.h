@@ -188,6 +188,7 @@ bool DeleteSymbolicLink(const std::string& link);
 std::string QuerySymbolicLink(const std::string& link);
 std::string ResolvePath(const std::string& xbox_path, uint32_t root_handle);  // host path or empty
 bool ReadGameFile(const std::string& xbox_path, std::vector<uint8_t>& out);  // from a host folder or the disc image
+bool GameFolderExists(const std::string& xbox_path);  // local change (Riddick port): a folder of the game's, either way
 
 // boot
 bool Boot(std::vector<uint8_t> xbe, const std::string& xbe_name, const std::string& game_dir, const std::string& data_dir);
@@ -211,6 +212,11 @@ const std::string& KeptPicture();
 // event and the old instance, waiting in Relaunch with its window still up, exits.
 std::wstring HandoverEvent(unsigned long process);
 inline std::atomic<bool> g_relaunching{false};
+// local change (Riddick port): the console's language setting (XC_LANGUAGE), which a title reads to pick its own:
+// 1 English, 2 Japanese, 3 German, 4 French, 5 Spanish, 6 Italian, 7 Korean, 8 Chinese, 9 Portuguese. A game may
+// answer it; it is asked when the title reads the setting, with the game's files there to look at.
+inline uint32_t (*g_language)() = nullptr;
+inline uint32_t Language() { return g_language ? g_language() : 1; }
 
 using KernelFn = void (*)(X86Context& ctx, uint8_t* base);
 void RegisterExport(uint32_t ordinal, const char* name, KernelFn fn);

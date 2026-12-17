@@ -45,8 +45,13 @@ A controller works as on the console. The keyboard always works too:
 SETTINGS
 
 The game's own Options menu has added "Recomp" pages: widescreen, display mode, frame rate cap,
-vertical sync, resolution scale, field of view, HDR and skipping the intro videos. They are kept
-in settings.toml beside the executable.
+vertical sync, resolution scale, field of view, HDR, language and skipping the intro videos. They
+are kept in settings.toml beside the executable.
+
+The language is taken from your system (LANGUAGE, LC_ALL, LC_MESSAGES, LANG) at the first start and
+is yours to change after that. The game has English, German, French, Spanish and Italian, each only
+when your copy of the game has that language's files; the USA disc has English alone. The other
+languages on the list are placeholders and play in English. A change takes effect at the next start.
 
 The Linux build always draws with Vulkan. The FSR and XeSS upscalers belong to the Windows build's
 Direct3D 12 renderer: the Upscaler setting stays off here.
