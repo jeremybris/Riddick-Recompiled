@@ -207,6 +207,7 @@ public:
         Wait(last_present_, WaitFor::Frame, nullptr);
         if (presents_) inner_->WaitGpuFrame(presents_ - 1);
         presents_++;
+        g_frames_presented.fetch_add(1, std::memory_order_relaxed);
         last_present_ = id;
         if (!live_) return;
         if (inner_->Lost()) {
@@ -302,16 +303,37 @@ private:
         return false;
     }
 
-    // the same renderer again only when none of the others starts
+    // local change (Riddick port): the same renderer again first. A display that went to sleep or a driver that
+    // started over is no fault of the renderer's, and the player's choice stays. One lost twice within a minute gives
+    // way to the others.
+    bool StartAgain(app::Renderer r) {
+        inner_.reset();
+        inner_ = CreateRenderer(r);
+        if (!inner_->Init(width_, height_)) return false;
+        LOGR("Renderer: %s started again", app::RendererName(r));
+        renderer_ = r;
+        return true;
+    }
+
     void Recover() {
         app::Renderer lost = renderer_;
         LOGE("Renderer: %s lost the GPU", app::RendererName(lost));
+        logx::Flush();
         Wait(Submit(), WaitFor::Flush, nullptr);
-        if (!StartOther(lost)) {
-            inner_.reset();
-            inner_ = CreateRenderer(lost);
-            if (!inner_->Init(width_, height_)) LOGE("Renderer: %s could not be started again", app::RendererName(lost));
+        bool again = lost_before_ && Clock::now() - lost_at_ < std::chrono::minutes(1);
+        bool started = (!again && StartAgain(lost)) || StartOther(lost);
+        // a driver starting over has no GPU for a few seconds
+        for (int i = 0; i < 30 && !started; i++) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            started = StartAgain(lost) || StartOther(lost);
         }
+        if (!started) {
+            LOGE("Renderer: none could be started again, closing");
+            kernel::Shutdown(1);
+        }
+        lost_before_ = true;
+        lost_at_ = Clock::now();
+        logx::Flush();
         Restarted();
     }
 
@@ -588,6 +610,8 @@ private:
     std::unordered_set<uint64_t> logged_;   // perf diagnostic: read-backs named once, by address and kind
     uint64_t next_id_ = 0, last_present_ = 0;
     uint64_t presents_ = 0;
+    bool lost_before_ = false;
+    Clock::time_point lost_at_;
 
     // the render thread
     State state_;

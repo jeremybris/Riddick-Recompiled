@@ -109,6 +109,9 @@ inline float UpscaleFactor(uint32_t upscaler, uint32_t preset) {
 // the GPU or driver refused), 3 idle: the frame is drawn larger than it is shown
 inline std::atomic<int> g_xess_state{0};
 
+// local change (Riddick port): frames the title has shown, for the watch on a game that stands still (app/main.cpp)
+inline std::atomic<uint64_t> g_frames_presented{0};
+
 // F3: save the next frame, every draw and target, under diag::CaptureDir
 inline std::atomic<bool> g_capture{false};
 

@@ -23,11 +23,12 @@
 #include <chrono>
 #include <csignal>
 #include <cstdlib>
+#include <cstring>
 #include <cwchar>
+#include <string>
 #include <thread>
 #ifndef _WIN32
 #include <atomic>
-#include <cstring>
 #include <fstream>
 #include <iterator>
 #endif
@@ -70,8 +71,44 @@ constexpr UINT kApplyDisplay = WM_APP + 1, kOpenWindow = WM_APP + 2;
 bool g_mode_changed = false;
 bool g_apply_posted = false;  // a display apply is waiting in the queue or running
 
+// an address as "module+offset"
+std::string HostPlace(const void* at) {
+    HMODULE m = nullptr;
+    char path[MAX_PATH] = {}, text[MAX_PATH + 32];
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           static_cast<const char*>(at), &m))
+        GetModuleFileNameA(m, path, MAX_PATH);
+    const char* name = std::strrchr(path, '\\');
+    snprintf(text, sizeof text, "%s+%llX", name ? name + 1 : "?",
+             (unsigned long long)(reinterpret_cast<uintptr_t>(at) - reinterpret_cast<uintptr_t>(m)));
+    return text;
+}
+
+std::string ThreadName(HANDLE thread) {
+    using GetDescription = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+    static const auto get = reinterpret_cast<GetDescription>(
+        reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription")));
+    std::string name;
+    if (PWSTR w = nullptr; get && SUCCEEDED(get(thread, &w)) && w) {
+        for (const wchar_t* p = w; *p; p++) name += *p < 128 ? char(*p) : '?';
+        LocalFree(w);
+    }
+    return name;
+}
+
 // crash dump in CrashDumps beside the exe
 LONG WINAPI WriteCrashDump(EXCEPTION_POINTERS* e) {
+    // local change (Riddick port): any thread's crash is in the log, the renderer's too, and there before the dump
+    if (e) {
+        auto* r = e->ExceptionRecord;
+        LOGE("crash: exception %08lX at %s, on thread \"%s\"", r->ExceptionCode, HostPlace(r->ExceptionAddress).c_str(),
+             ThreadName(GetCurrentThread()).c_str());
+        if (r->ExceptionCode == EXCEPTION_ACCESS_VIOLATION && r->NumberParameters >= 2)
+            LOGE("  %s address %llX", r->ExceptionInformation[0] ? "writing" : "reading", (unsigned long long)r->ExceptionInformation[1]);
+    } else {
+        LOGE("crash: the program gave up (abort), on thread \"%s\"", ThreadName(GetCurrentThread()).c_str());
+    }
+    logx::Flush();
     // the dump holds no guest memory: the guest registers and return addresses go to the log
     if (kernel::Thread* t = kernel::Current(); e && t && t->ctx) {
         auto* r = e->ExceptionRecord;
@@ -152,6 +189,8 @@ void CatchCrashes() {
 }
 #endif
 
+void SampleThreads();
+
 void DumpThreads() {
     gpu::g_capture = true;
     // local change (Jade Empire port): the thread listing is a debugging aid printed as errors with its heading hidden,
@@ -163,8 +202,13 @@ void DumpThreads() {
             LOGI("thread %X", t->id);
             kernel::LogGuestStack(*t->ctx, 32);
         }
-    // local change (Riddick port): where each host thread is executing, sampled a few times: the recompiled function
-    // its instruction pointer is in. A guest thread that spins shows the same few functions every time.
+    SampleThreads();
+}
+
+// local change (Riddick port): where each host thread is executing, sampled a few times: the recompiled function its
+// instruction pointer is in, or the module and offset. A guest thread that spins shows the same few functions every
+// time, one that waits the same place in ntdll.
+void SampleThreads() {
 #ifdef _WIN32
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0);
     if (snap == INVALID_HANDLE_VALUE) return;
@@ -174,23 +218,57 @@ void DumpThreads() {
         if (te.th32OwnerProcessID != GetCurrentProcessId() || te.th32ThreadID == GetCurrentThreadId()) continue;
         HANDLE h = OpenThread(THREAD_SUSPEND_RESUME | THREAD_GET_CONTEXT | THREAD_QUERY_INFORMATION, FALSE, te.th32ThreadID);
         if (!h) continue;
-        std::string where;
+        std::string where, last;
         for (int i = 0; i < 6; i++) {
             if (SuspendThread(h) == DWORD(-1)) break;
             CONTEXT c{};
             c.ContextFlags = CONTEXT_CONTROL;
-            uint32_t fn = GetThreadContext(h, &c) ? dispatch::GuestFunctionAt(reinterpret_cast<const void*>(c.Rip)) : 0;
-            ResumeThread(h);
+            bool got = GetThreadContext(h, &c);
+            ResumeThread(h);  // before anything that may need a lock the thread holds
+            if (!got) break;
+            const void* at = reinterpret_cast<const void*>(c.Rip);
             char b[24];
-            snprintf(b, sizeof b, fn ? " sub_%08X" : " -", fn);
-            where += b;
+            uint32_t fn = dispatch::GuestFunctionAt(at);
+            snprintf(b, sizeof b, "sub_%08X", fn);
+            std::string place = fn ? std::string(b) : HostPlace(at);
+            if (place != last) where += " " + place;
+            last = place;
             Sleep(3);
         }
-        if (where.find("sub_") != std::string::npos) LOGE("  host thread %lu in%s", te.th32ThreadID, where.c_str());
+        LOGE("  thread %lu \"%s\" in%s", te.th32ThreadID, ThreadName(h).c_str(), where.c_str());
         CloseHandle(h);
     }
     CloseHandle(snap);
 #endif
+}
+
+// local change (Riddick port): a game that stands still says so in the log, with where its threads are, so that the
+// report of a freeze shows what it waited for
+void WatchForFreeze() {
+    std::thread([] {
+        constexpr int kStill = 15;  // seconds without a frame; no level's loading goes as long without one
+        uint64_t seen = 0;
+        int still = 0;
+        for (;;) {
+            std::this_thread::sleep_for(std::chrono::seconds(1));
+            uint64_t now = gpu::g_frames_presented.load(std::memory_order_relaxed);
+            if (now != seen) {
+                if (still >= kStill) {
+                    LOGE("freeze: frames again after %d s", still);
+                    logx::Flush();
+                }
+                seen = now;
+                still = 0;
+                continue;
+            }
+            if (!now) continue;
+            if (++still != kStill && still != kStill * 4) continue;
+            LOGE("freeze: no frame for %d s, the threads are:", still);
+            logx::Flush();
+            SampleThreads();
+            logx::Flush();
+        }
+    }).detach();
 }
 
 #ifdef _WIN32
@@ -614,6 +692,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR, int) {
         return 1;
     }
 
+    // local change (Riddick port): a controller's input does not count as the player's for Windows, which would turn the
+    // display off in the middle of play
+    SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+    app::WatchForFreeze();
+
     MSG msg;
     while (GetMessageW(&msg, nullptr, 0, 0) > 0) {
         TranslateMessage(&msg);
@@ -664,6 +747,7 @@ int main(int, char**) {
         return 1;
     }
 
+    app::WatchForFreeze();
     app::RunEvents();  // gives the desktop its mode back at its end
     logx::Flush();
     kernel::Shutdown(0);

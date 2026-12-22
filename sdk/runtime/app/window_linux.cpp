@@ -282,7 +282,9 @@ bool Post(int32_t code, void* data = nullptr) {
 // main thread, once: the window as the settings have it, shown unless it waits hidden for a handover's first frames;
 // false after telling the player why there is none
 bool CreateGameWindow(bool show) {
-    SDL_Window* window = Video() ? SDL_CreateWindow(Utf8(kGame.title).c_str(), 1280, 720,
+    bool video = Video();
+    if (video) SDL_DisableScreenSaver();  // local change (Riddick port): the display stays on, a controller does not count as use
+    SDL_Window* window = video ? SDL_CreateWindow(Utf8(kGame.title).c_str(), 1280, 720,
                                                     SDL_WINDOW_VULKAN | SDL_WINDOW_RESIZABLE |
                                                         SDL_WINDOW_HIGH_PIXEL_DENSITY | SDL_WINDOW_HIDDEN)
                                  : nullptr;

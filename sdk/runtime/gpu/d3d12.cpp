@@ -14,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -292,7 +293,11 @@ public:
     void ClearReport() override { counted_.clear(); }
     // done once the list being recorded, the next fence value, has run
     void GetReport(uint32_t report) override { reports_.push_back({report, counted_, fence_value_ + 1}); }
-    bool Lost() override { return dev_ && FAILED(dev_->GetDeviceRemovedReason()); }
+    // local change (Riddick port): failed_ too, what cannot go on although the device is there
+    bool Lost() override { return failed_ || (dev_ && FAILED(dev_->GetDeviceRemovedReason())); }
+    std::atomic<bool> failed_{false};
+    std::deque<std::vector<uint8_t>> spare_;  // where uploads go that got no memory
+    void Fail(const char* what, HRESULT hr);
 
     ID3D12Device* Device() override { return dev_.Get(); }
     ID3D12GraphicsCommandList* List() override { return cl_.Get(); }
@@ -422,9 +427,9 @@ private:
     bool CreateSwapChain(HWND hwnd);
     void CreateHeaps();
     uint32_t CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE t, uint32_t n, bool visible, ComPtr<ID3D12DescriptorHeap>& out);
-    void CreateBackBufferViews();
+    bool CreateBackBufferViews();
     bool CreateRootSignature();
-    void CreateFrames();
+    bool CreateFrames();
     void CreateGammaLut();
     void LoadSettings();
     // Present, in call order, each callee right after its caller; DrawFrame runs the two after it
@@ -738,10 +743,11 @@ bool D3D12Backend::Init(uint32_t width, uint32_t height) {
     if (!CreateDevice()) return false;
     if (!CreateSwapChain(hwnd)) return false;
     CreateHeaps();
-    CreateBackBufferViews();
+    if (!CreateBackBufferViews()) return false;
     if (!CreateRootSignature()) return false;
-    CreateFrames();
+    if (!CreateFrames()) return false;
     CreateGammaLut();
+    if (!lut_) return false;
     ready_ = ImGui_ImplDX12_Init(dev_.Get(), kFrames, DXGI_FORMAT_B8G8R8A8_UNORM, ui_heap_.Get(),
                                  ui_heap_->GetCPUDescriptorHandleForHeapStart(),
                                  ui_heap_->GetGPUDescriptorHandleForHeapStart());
@@ -834,11 +840,24 @@ uint32_t D3D12Backend::CreateHeap(D3D12_DESCRIPTOR_HEAP_TYPE t, uint32_t n, bool
     return dev_->GetDescriptorHandleIncrementSize(t);
 }
 
-void D3D12Backend::CreateBackBufferViews() {
+// local change (Riddick port): a failure the renderer cannot draw on after. Nothing more is given to the GPU, and the
+// render thread's Recover starts a renderer anew at the next frame, as it does for a lost device.
+void D3D12Backend::Fail(const char* what, HRESULT hr) {
+    if (failed_.exchange(true)) return;
+    LOGE("d3d12: %s failed (%08lX), device %08lX", what, (unsigned long)hr,
+         (unsigned long)(dev_ ? dev_->GetDeviceRemovedReason() : S_OK));
+}
+
+bool D3D12Backend::CreateBackBufferViews() {
     for (int i = 0; i < kFrames; i++) {
-        swap_->GetBuffer(i, IID_PPV_ARGS(&bb_[i]));
+        HRESULT hr = swap_->GetBuffer(i, IID_PPV_ARGS(&bb_[i]));
+        if (FAILED(hr) || !bb_[i]) {
+            Fail("getting a back buffer", hr);
+            return false;
+        }
         dev_->CreateRenderTargetView(bb_[i].Get(), nullptr, Cpu(rtv_heap_.Get(), kRtvCount + i, rtv_inc_));
     }
+    return true;
 }
 
 void D3D12Backend::CreateHeaps() {
@@ -879,18 +898,19 @@ bool D3D12Backend::CreateRootSignature() {
     return true;
 }
 
-void D3D12Backend::CreateFrames() {
+bool D3D12Backend::CreateFrames() {
     for (auto& f : frames_) {
         dev_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&f.alloc));
         D3D12_HEAP_PROPERTIES hp{D3D12_HEAP_TYPE_UPLOAD};
         D3D12_RESOURCE_DESC bd = BufferDesc(kUploadSize);
         dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
                                       IID_PPV_ARGS(&f.upload));
-        f.upload->Map(0, nullptr, reinterpret_cast<void**>(&f.map));
+        if (!f.alloc || !f.upload || FAILED(f.upload->Map(0, nullptr, reinterpret_cast<void**>(&f.map)))) return false;
     }
     dev_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_));
     event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
     dev_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, frames_[0].alloc.Get(), nullptr, IID_PPV_ARGS(&cl_));
+    return fence_ && event_ && cl_;
 }
 
 // gamma ramp as a 256 x 1 lookup
@@ -924,7 +944,7 @@ void D3D12Backend::Submit(bool wait) {
     last_dc_gpu_ = 0;
     cl_->Close();
     ID3D12CommandList* lists[] = {cl_.Get()};
-    queue_->ExecuteCommandLists(1, lists);
+    if (!failed_) queue_->ExecuteCommandLists(1, lists);  // after a failure the commands name what is not there
     queue_->Signal(fence_.Get(), ++fence_value_);
     Frame& f = CurrentFrame();
     f.fence = fence_value_;
@@ -947,8 +967,12 @@ void D3D12Backend::Flush() {
 }
 
 void D3D12Backend::WaitFence(uint64_t value) {
-    fence_->SetEventOnCompletion(value, event_);
-    WaitForSingleObject(event_, INFINITE);
+    // local change (Riddick port): never without an end. A device that is gone completes its fences, but the event can
+    // stay unset when the wait was asked for as it went.
+    while (fence_->GetCompletedValue() < value) {
+        if (FAILED(fence_->SetEventOnCompletion(value, event_))) break;
+        if (WaitForSingleObject(event_, 1000) == WAIT_TIMEOUT && FAILED(dev_->GetDeviceRemovedReason())) break;
+    }
 }
 
 void D3D12Backend::SetFullViewport(uint32_t w, uint32_t h) {
@@ -983,7 +1007,13 @@ D3D12Backend::Alloc D3D12Backend::Upload(uint64_t size, uint64_t align) {
     dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &bd, D3D12_RESOURCE_STATE_GENERIC_READ, nullptr,
                                   IID_PPV_ARGS(&r));
     uint8_t* p = nullptr;
-    r->Map(0, nullptr, reinterpret_cast<void**>(&p));
+    HRESULT hr = r ? r->Map(0, nullptr, reinterpret_cast<void**>(&p)) : E_OUTOFMEMORY;
+    if (!p) {
+        // local change (Riddick port): no memory, or no device: the caller writes to memory of ours, nothing draws it
+        Fail("an upload buffer", hr);
+        spare_.emplace_back(size_t(size));
+        return {f.upload.Get(), 0, spare_.back().data(), f.upload->GetGPUVirtualAddress()};
+    }
     f.garbage.push_back(r);
     return {r.Get(), 0, p, r->GetGPUVirtualAddress()};
 }
@@ -1234,6 +1264,10 @@ ComPtr<ID3D12Resource> D3D12Backend::CreatePixelTexture(const std::vector<uint8_
     D3D12_RESOURCE_DESC td = Texture2DDesc(DXGI_FORMAT_B8G8R8A8_UNORM, w, h);
     dev_->CreateCommittedResource(&hp, D3D12_HEAP_FLAG_NONE, &td, D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
                                   IID_PPV_ARGS(&tex));
+    if (!tex) {
+        Fail("a pixel texture", E_OUTOFMEMORY);
+        return nullptr;
+    }
     uint32_t row = UploadPitch(w * 4);
     Alloc a = Upload(uint64_t(row) * h, D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT);
     for (uint32_t y = 0; y < h; y++) std::memcpy(a.cpu + size_t(y) * row, &px[size_t(y) * pitch], w * 4);
@@ -1264,6 +1298,7 @@ void D3D12Backend::UploadTarget(Target& t, const Surface& s) {
         DecodeLevel(d, 0, 0, static_cast<const uint8_t*>(kernel::HostPtr(d.data)), nullptr, px, pitch);
     }
     ComPtr<ID3D12Resource> tex = CreatePixelTexture(px, pitch, d.width, d.height);
+    if (!tex) return;
     Transition(t.res.Get(), t.state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     SetBlitTarget(Cpu(rtv_heap_.Get(), t.view, rtv_inc_), t.w, t.h);
     float uv[4] = {0, 0, 1, 1};
@@ -2668,10 +2703,14 @@ void D3D12Backend::SetSwapFormat(uint32_t w, uint32_t h, bool hdr) {
         if (!hdr_out_) LOGE("d3d12: no HDR10 swap chain, staying with SDR");
     }
     if (!hdr_out_) {
-        swap_->ResizeBuffers(kFrames, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, flags);
+        HRESULT hr = swap_->ResizeBuffers(kFrames, w, h, DXGI_FORMAT_B8G8R8A8_UNORM, flags);
+        if (FAILED(hr)) {
+            Fail("resizing the swap chain", hr);
+            return;
+        }
         swap_->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G22_NONE_P709);
     }
-    CreateBackBufferViews();
+    if (!CreateBackBufferViews()) return;
     LOGR("d3d12: swap chain %ux%u, %s", w, h, hdr_out_ ? "HDR10" : "SDR");
 }
 
@@ -3412,8 +3451,22 @@ void D3D12Backend::Present(const Surface& front) {
     } else if (g_capture.exchange(false) && CaptureOn()) {
         StartCapture(cap_);
     }
-    DetectHdr();  // local change (Jade Empire port)
-    ResizeSwap();
+    if (!Lost()) {
+        DetectHdr();  // local change (Jade Empire port)
+        ResizeSwap();
+    }
+    // local change (Riddick port): the GPU is gone or the swap chain is: this frame is not drawn, Recover follows
+    if (Lost()) {
+        Fail("a frame", S_OK);
+        logx::Flush();
+        Submit(false);
+        present_fence_[presents_ % (kFrames + 1)].store(0);
+        presents_++;
+        presents_seen_.store(presents_);
+        frame_++;
+        ResetFrame();
+        return;
+    }
     g_hdr_state = !hdr_display_ ? kHdrDisplayOff : hdr_out_ ? kHdrOn : kHdrOff;
     Target* t = EnsureTarget(front, false);
     if (t && LatchCpuWrite(*t)) UploadTarget(*t, front);
@@ -3428,7 +3481,9 @@ void D3D12Backend::Present(const Surface& front) {
     DeliverReports();
     bool vsync = app::Get().vsync;
     auto perf_swap = PerfClock::now();
-    swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    HRESULT shown = swap_->Present(vsync ? 1 : 0, !vsync && tearing_ ? DXGI_PRESENT_ALLOW_TEARING : 0);
+    if (shown == DXGI_ERROR_DEVICE_REMOVED || shown == DXGI_ERROR_DEVICE_RESET) Fail("showing a frame", shown);
+    else if (FAILED(shown)) LOG_FIRST(4, "d3d12: a frame was not shown (%08lX)", (unsigned long)shown);
     g_perf.swap += PerfMs(perf_swap);
     {
         // local change (Riddick port): a frame that took over 45 ms, and what the renderer made during it
@@ -3725,7 +3780,7 @@ bool D3D12Backend::ReadBack(ID3D12Resource* res, uint32_t w, uint32_t h, std::ve
     cl_->CopyTextureRegion(&dl, 0, 0, 0, &sl, nullptr);
     Flush();
     uint8_t* p = nullptr;
-    rb->Map(0, nullptr, reinterpret_cast<void**>(&p));
+    if (FAILED(rb->Map(0, nullptr, reinterpret_cast<void**>(&p))) || !p) return false;  // the device went meanwhile
     out.resize(size_t(w) * h * 4);
     for (uint32_t y = 0; y < h; y++) std::memcpy(&out[size_t(y) * w * 4], p + size_t(y) * fp.Footprint.RowPitch, w * 4);
     rb->Unmap(0, nullptr);
