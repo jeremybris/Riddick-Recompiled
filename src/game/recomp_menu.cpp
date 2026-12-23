@@ -41,6 +41,7 @@ extern std::string (*g_redirect_file)(const std::string& name);  // sdk/runtime/
 // the game settings of the settings file (game_info.cpp)
 extern bool g_skip_intro;
 extern uint32_t g_widescreen_setting;  // 0 as the display is, 1 4:3, 2 16:9
+extern bool g_invincible, g_unlimited_ammo;  // the cheats (cheats.cpp)
 extern uint32_t g_fov;                 // the view's field of view in degrees, the game's own is 80
 
 namespace {
@@ -178,7 +179,7 @@ struct Setting {
     const char* high;
     int (*get)();
     void (*set)(int v);
-    int page = 0;  // 0 the Recomp page, 1 the page behind its "More"
+    int page = 0;  // 0 the Recomp page, 1 the page behind its "More", 2 the Cheats page behind that one's
 };
 
 constexpr int kFovLow = 70, kFovStep = 5, kFovSteps = 10;  // 70 to 120 degrees
@@ -242,6 +243,9 @@ const Setting kSettings[] = {
     // game reads it when it starts.
     {"RECOMP_LANGUAGE", "Language", kRiddickLanguageCount - 1, "", "", [] { return g_language; },
      [](int v) { g_language = std::clamp(v, 0, kRiddickLanguageCount - 1); }, 1},
+    // the cheats (cheats.cpp), at once
+    {"RECOMP_INVINCIBLE", "Invincibility", 1, "Off", "On", [] { return int(g_invincible); }, [](int v) { g_invincible = v != 0; }, 2},
+    {"RECOMP_AMMO", "Unlimited Ammo", 1, "Off", "On", [] { return int(g_unlimited_ammo); }, [](int v) { g_unlimited_ammo = v != 0; }, 2},
 };
 
 // ---- the page ------------------------------------------------------------------------------------------------------
@@ -292,15 +296,16 @@ bool AddPage(Node& root) {
         quit.Add("SCRIPT_PRESSED", "quit");
     }
 
-    // options_recomp and options_recomp2: options_game's frame (heading rows, plain tiles below) with a row pair per
-    // setting from row 5; the first page ends in a button to the second
-    for (int number = 0; number < 2; number++) {
-        Node page{"WINDOW", number ? "options_recomp2" : "options_recomp", {}};
+    // options_recomp, options_recomp2 and options_cheats: options_game's frame (heading rows, plain tiles below) with a
+    // row pair per setting from row 5; the first page ends in a button to the second, that one in a button to the cheats
+    static const char* const kPages[] = {"options_recomp", "options_recomp2", "options_cheats"};
+    for (int number = 0; number < int(std::size(kPages)); number++) {
+        Node page{"WINDOW", kPages[number], {}};
         for (const Node& k : game->kids)
             if (k.name != "WINDOW") page.kids.push_back(k);
         page.Set("ACCELLERATOR_1", "gui_cancel,,cg_prevmenu");
         page.Set("ACCELLERATOR_2", "gui_back,,cg_prevmenu");
-        Window(page, "CubeText", "0, 2, 20, 2").Add("TEXT", "nc, Recomp");
+        Window(page, "CubeText", "0, 2, 20, 2").Add("TEXT", number == 2 ? "nc, Cheats" : "nc, Recomp");
         int y = 4;  // a row above options_game's first: the notes under the settings need the room
         for (const Setting& s : kSettings) {
             if (s.page != number) continue;
@@ -324,11 +329,14 @@ bool AddPage(Node& root) {
             Node& more = Window(page, "CubeButton", "1, 18, 18, 1");
             more.Add("TEXT", "nc, More");
             more.Add("SCRIPT_PRESSED", "cg_submenu \"options_recomp2\"");
-        } else {
+        } else if (number == 1) {
             // the note under Language: the game lays out "Language:", the host writes the chosen one's name after it
-            Window(page, "CubeText", "0, 17, 20, 1").Add("TEXT", "s, Language:");
-            Window(page, "CubeText", "0, 18, 20, 1").Add("TEXT", "s, Upscaler: Off, FSR, XeSS");
-            Window(page, "CubeText", "0, 19, 20, 1").Add("TEXT", "s, Preset: Perf/Balanced/Quality/Full");
+            Window(page, "CubeText", "0, 16, 20, 1").Add("TEXT", "s, Language:");
+            Window(page, "CubeText", "0, 17, 20, 1").Add("TEXT", "s, Upscaler: Off, FSR, XeSS");
+            Window(page, "CubeText", "0, 18, 20, 1").Add("TEXT", "s, Preset: Perf/Balanced/Quality/Full");
+            Node& cheats = Window(page, "CubeButton", "1, 19, 18, 1");
+            cheats.Add("TEXT", "nc, Cheats");
+            cheats.Add("SCRIPT_PRESSED", "cg_submenu \"options_cheats\"");
         }
         root.kids.push_back(std::move(page));
     }

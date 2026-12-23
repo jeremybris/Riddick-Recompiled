@@ -53,6 +53,11 @@ All of these are set in the game's own Options menu, on the added **Recomp** pag
 - **Field of View** - 70 to 120 degrees (the game's own is 80).
 - Shaders are compiled in the background.
 
+### Cheats
+On the Cheats page, behind the second Recomp page. Both are off at first, work at once and stay as you leave them:
+- **Invincibility** - you take hits but lose no health. Missions can still fail, for example when someone you need dies.
+- **Unlimited Ammo** - your guns do not use up rounds, and an empty one can be fired again. Enemies still run out.
+
 ### Language
 - **Language** - as on the console, the game plays in the language chosen for the system, when it has it. At the first
   start the port takes your computer's language; after that the choice is yours, on the second Recomp page or as

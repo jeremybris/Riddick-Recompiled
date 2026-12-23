@@ -33,6 +33,7 @@ uint32_t g_widescreen_setting = 0;
 int g_language = 0, g_language_booted = 0;
 static int g_language_loaded = -1;  // what the settings file names, -1 when it names none or there is no file yet
 uint32_t g_fov = 80;  // the view's field of view in degrees (recomp_menu.cpp)
+extern bool g_invincible, g_unlimited_ammo;  // the cheats (src/game/cheats.cpp)
 void RiddickRecompMenuInit();
 void RiddickProfileInit();  // src/game/recomp_menu.cpp: the Recomp page of the game's Options menu
 static std::atomic<long long> g_intro_opened{0};  // steady clock milliseconds, 0 for none
@@ -149,7 +150,8 @@ const app::GameInfo app::kGame = {
                 {"async_shaders", &gpu::g_async_shaders, nullptr},
                 {"upscaler", nullptr, &gpu::g_upscaler},
                 {"upscale_preset", nullptr, &gpu::g_upscale_preset}, {"fov", nullptr, &g_fov},
-                {"hdr", &gpu::g_hdr, nullptr}, {"hdr_brightness", nullptr, &gpu::g_hdr_paper}},                        // game settings kept in the settings file
+                {"hdr", &gpu::g_hdr, nullptr}, {"hdr_brightness", nullptr, &gpu::g_hdr_paper},
+                {"invincible", &g_invincible, nullptr}, {"unlimited_ammo", &g_unlimited_ammo, nullptr}},                        // game settings kept in the settings file
     .load = LoadLanguage,                 // reads more from the settings file's toml::table
     .save = SaveLanguage,                 // writes more into it
     .init = [] {
