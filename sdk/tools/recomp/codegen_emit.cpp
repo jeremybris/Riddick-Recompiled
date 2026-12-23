@@ -103,6 +103,9 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
             ops[0].mem.segment == ZYDIS_REGISTER_FS && ops[0].mem.base == ZYDIS_REGISTER_NONE &&
             ops[0].mem.index == ZYDIS_REGISTER_NONE && ops[0].mem.disp.value == 0)
             seh = true;
+        // local change (Riddick port): or has _SEH_prolog register it
+        const Insn* insn = an_.InsnAt(va);
+        if (insn && insn->flow == Flow::Call && an_.seh_prologs.count(insn->target)) seh = true;
     }
     std::string out;
     out += F("X86_FUNC(__imp__%s) {\n", FuncName(entry).c_str());
@@ -113,7 +116,7 @@ std::string CodeGen::EmitFunction(uint32_t entry) {
     if (!entry_first) out += F("\tgoto loc_%08X;\n", entry);
     if (labels_.count(entry) && entry_first) out += F("loc_%08X:;\n", entry);
     out += body_;
-    if (seh) out += "\t} catch (const X86Resume& r) {\n\t\tif (r.esp >= x86_frame) throw;\n\t\tx86_resume(ctx, base, r);\n\t}\n";
+    if (seh) out += "\t} catch (const X86Resume& r) {\n\t\tif (r.esp >= x86_frame) throw;\n\t\tx86_resume(ctx, base, r, x86_frame);\n\t}\n";
     out += "}\n";
     if (an_.cfg.trace.count(entry))
         out += F("X86_TRACED_FUNC(%s, __imp__%s, 0x%XU)\n\n", FuncName(entry).c_str(), FuncName(entry).c_str(), entry);
@@ -307,6 +310,9 @@ bool CodeGen::Run() {
     map += "\nconst uint32_t X86Continuations[] = {\n";
     for (uint32_t c : an_.continuations) map += F("\t0x%Xu,\n", c);
     map += "\t0,\n};\n";
+    map += "\nconst uint32_t X86SehHandlers[] = {\n";
+    for (uint32_t h : an_.seh_handlers) map += F("\t0x%Xu,\n", h);
+    map += "\t0,\n};\n";
     if (an_.cfg.named) map += "\nconst X86Symbol X86Symbols[] = {\n" + rows + "\t{nullptr, 0},\n};\n";
     for (uint32_t f : absent) {
         map += F("\nX86_FUNC(__imp__%s) { x86_trap(ctx, 0x%Xu, \"not in this image\"); }\n", FuncName(f).c_str(), f);
@@ -319,7 +325,7 @@ bool CodeGen::Run() {
     std::string library = F("LIBRARY %s\nEXPORTS\n", an_.cfg.library.c_str());
     std::string exports;
     std::string aliases;
-    for (const char* table : {"X86FuncMappings", "X86Continuations", "X86CodeBase", "X86CodeEnd", "X86EntryPoint"})
+    for (const char* table : {"X86FuncMappings", "X86Continuations", "X86SehHandlers", "X86CodeBase", "X86CodeEnd", "X86EntryPoint"})
         exports += F("    %s DATA\n", table);
     if (an_.cfg.named) exports += "    X86Symbols DATA\n";
     for (const std::vector<uint32_t>* list : {&funcs, &absent}) {

@@ -52,10 +52,12 @@ namespace {
 
 std::vector<X86Func*> g_table;  // one slot per code byte
 std::vector<bool> g_continuation;
+std::vector<bool> g_seh_handler;  // local change (Riddick port)
 uint32_t g_lo = 0, g_hi = 0;
 // the recompiled code's tables, exported by the game code DLL
 const X86FuncMapping* g_mappings = nullptr;
 const uint32_t* g_continuations = nullptr;
+const uint32_t* g_seh_handlers = nullptr;
 uint32_t g_entry = 0;
 
 struct Export {
@@ -93,10 +95,11 @@ bool Load(const std::filesystem::path& dll) {
 #endif
     g_mappings = static_cast<const X86FuncMapping*>(find("X86FuncMappings"));
     g_continuations = static_cast<const uint32_t*>(find("X86Continuations"));
+    g_seh_handlers = static_cast<const uint32_t*>(find("X86SehHandlers"));
     auto* lo = static_cast<const uint32_t*>(find("X86CodeBase"));
     auto* hi = static_cast<const uint32_t*>(find("X86CodeEnd"));
     auto* entry = static_cast<const uint32_t*>(find("X86EntryPoint"));
-    if (!g_mappings || !g_continuations || !lo || !hi || !entry) return false;
+    if (!g_mappings || !g_continuations || !g_seh_handlers || !lo || !hi || !entry) return false;
 #ifdef IMAGE_NAMED
     auto* symbols = static_cast<const X86Symbol*>(find("X86Symbols"));
     if (!symbols) return false;
@@ -134,6 +137,9 @@ void Init() {
     g_continuation.assign(g_hi - g_lo, false);
     for (const uint32_t* c = g_continuations; *c; c++)
         if (*c >= g_lo && *c < g_hi) g_continuation[*c - g_lo] = true;
+    g_seh_handler.assign(g_hi - g_lo, false);
+    for (const uint32_t* h = g_seh_handlers; *h; h++)
+        if (*h >= g_lo && *h < g_hi) g_seh_handler[*h - g_lo] = true;
     LOGI("dispatch: %zu functions over %08X..%08X", n, g_lo, g_hi);
 }
 
@@ -162,6 +168,9 @@ uint32_t KernelThunkAddress(uint32_t ordinal) { return kKernelThunkBase + ordina
 void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     ctx.last_icall = target;
     if (target >= g_lo && target < g_hi && g_continuation[target - g_lo]) throw X86Resume{target, ctx.esp};
+    // local change (Riddick port): _except_handler3 calls an __except block with its function's ebp; the block takes the
+    // esp the function saved at [ebp-18h] and runs on in that function, never returning to this call
+    if (target >= g_lo && target < g_hi && g_seh_handler[target - g_lo]) throw X86Resume{target, kernel::R32(ctx.ebp - 0x18)};
     if (X86Func* f = dispatch::Find(target)) {
         f(ctx, base);
         return;
@@ -188,9 +197,19 @@ void x86_icall(X86Context& ctx, uint8_t* base, uint32_t target) {
     x86_trap(ctx, ret, "indirect call to unknown code");
 }
 
-void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r) {
-    ctx.esp = r.esp;
-    dispatch::Find(r.target)(ctx, base);
+void x86_resume(X86Context& ctx, uint8_t* base, const X86Resume& r, uint32_t frame) {
+    // local change (Riddick port): the resumed code is still in the frame's function and may be resumed in again (a try
+    // in a loop, a second try); let past here, that would land in a caller's frame
+    for (X86Resume at = r;;) {
+        ctx.esp = at.esp;
+        try {
+            dispatch::Find(at.target)(ctx, base);
+            return;
+        } catch (const X86Resume& again) {
+            if (again.esp >= frame) throw;
+            at = again;
+        }
+    }
 }
 
 void x86_kernel(X86Context& ctx, uint8_t* base, uint32_t ordinal) {

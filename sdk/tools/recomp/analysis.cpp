@@ -554,6 +554,7 @@ void Analysis::Run() {
         }
     }
     EhContinuations();
+    SehHandlers();
     // every direct call from decoded code names a function
     for (bool changed = true; changed;) {
         changed = false;
@@ -642,6 +643,52 @@ void Analysis::EhContinuations() {
         }
     }
     std::fprintf(stderr, "c++ eh: %zu catch blocks, %zu continuations\n", catches, continuations.size());
+}
+
+// local change (Riddick port): MSVC __try frames. A function pushes its scope table and then _except_handler3 (which
+// follows its "VC20XC00" tag), either itself or through _SEH_prolog. A scope table entry is 12 bytes: the enclosing
+// level, the filter and the handler. With no filter the handler is a __finally block, which returns; an __except block
+// goes on in its function and never returns to the _except_handler3 that called it. The CRT itself has such blocks: a
+// C++ "throw;" ends in the one of its CallCatchBlock.
+void Analysis::SehHandlers() {
+    static constexpr char kTag[] = "VC20XC00";
+    std::set<uint32_t> personality;
+    for (uint32_t va = lo_; va + 8 < hi_; va++) {
+        uint32_t avail = 0;
+        const uint8_t* p = code_[va - lo_] ? Bytes(va, avail) : nullptr;
+        if (p && avail > 8 && !std::memcmp(p, kTag, 8)) personality.insert(va + 8);
+    }
+    auto pushed = [&](uint32_t va, uint32_t& value) {
+        ZydisDecodedInstruction in;
+        ZydisDecodedOperand ops[ZYDIS_MAX_OPERAND_COUNT];
+        if (!Decode(va, in, ops) || in.mnemonic != ZYDIS_MNEMONIC_PUSH || ops[0].type != ZYDIS_OPERAND_TYPE_IMMEDIATE) return false;
+        value = uint32_t(ops[0].imm.value.u);
+        return true;
+    };
+    uint32_t v = 0;
+    for (uint32_t f : functions)
+        if (pushed(f, v) && personality.count(v)) seh_prologs.insert(f);
+    std::set<uint32_t> tables;
+    for (auto& [va, insn] : insns_) {
+        if (insn.flow != Flow::Normal || !pushed(va, v)) continue;
+        uint32_t next = va + insn.len, handler = 0;
+        const Insn* n = InsnAt(next);
+        if (!n) continue;
+        if ((n->flow == Flow::Call && seh_prologs.count(n->target)) || (pushed(next, handler) && personality.count(handler)))
+            tables.insert(v);
+    }
+    for (uint32_t table : tables) {
+        for (uint32_t i = 0; i < 256; i++) {
+            uint32_t at = table + i * 12, outer = 0, filter = 0, handler = 0;
+            if (i && tables.count(at)) break;  // the next function's
+            if (!img.Read32(at, outer) || !img.Read32(at + 4, filter) || !img.Read32(at + 8, handler)) break;
+            if ((outer != 0xFFFFFFFF && outer >= i) || (filter && !IsCode(filter)) || !IsCode(handler)) break;
+            if (filter) MakeFunction(filter);
+            MakeFunction(handler);
+            if (filter && functions.count(handler)) seh_handlers.insert(handler);
+        }
+    }
+    std::fprintf(stderr, "seh: %zu scope tables, %zu except blocks\n", tables.size(), seh_handlers.size());
 }
 
 std::vector<uint32_t> Analysis::Body(uint32_t entry) const {

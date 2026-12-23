@@ -43,4 +43,5 @@ struct X86Symbol {
 extern "C" const X86FuncMapping X86FuncMappings[];
 extern "C" const X86Symbol X86Symbols[];  // [xbe] named, ends with a null name
 extern "C" const uint32_t X86Continuations[];  // zero terminated
+extern "C" const uint32_t X86SehHandlers[];    // local change (Riddick port): __except blocks, zero terminated
 extern "C" const uint32_t X86CodeBase, X86CodeEnd, X86ImageBase, X86ImageEnd, X86EntryPoint, X86KernelThunk;
