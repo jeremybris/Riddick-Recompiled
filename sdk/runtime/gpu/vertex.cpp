@@ -283,39 +283,66 @@ bool RawReadable(const State& s, const Inputs& inputs) {
     return true;
 }
 
-// sparse indices: the vertices they read, copied in draw order
-void GatherVertices(const State& s, const DrawRange& d, const uint8_t* data, uint32_t stride,
-                    std::vector<uint8_t>& g) {
-    g.resize(size_t(d.count) * stride);
-    for (uint32_t i = 0; i < d.count; i++) {
-        std::memcpy(&g[size_t(i) * stride], data + size_t(DrawVertex(s, d, i)) * stride, stride);
+// Bytes past its stride a vertex's elements reach. A title may draw short vertices with a longer vertex's declaration
+// when its program leaves the rest alone: the console reads on into the next vertex. D3D12 reads an element that
+// crosses the end of the buffer as zeros, all of it, and the last vertex then loses its bone and weight
+uint32_t StreamTail(const Inputs& inputs, int stream, uint32_t stride) {
+    uint32_t end = stride;
+    for (int k = 0; k < inputs.nregs; k++) {
+        const auto& in = inputs.layout.inputs[size_t(inputs.regs[k])];
+        if (in.stream == stream) end = std::max(end, in.offset + HostFormat(in.type).bytes);
     }
+    return (end - stride + kStrideAlign - 1) / kStrideAlign * kStrideAlign;
+}
+
+bool TailMapped(uint64_t address, uint32_t bytes) {
+    constexpr uint64_t kPage = 0x1000;
+    if (address + bytes > 0x100000000ull) return false;
+    for (uint64_t p = address & ~(kPage - 1); p < address + bytes; p += kPage) {
+        if (!mem::IsCommitted(uint32_t(p))) return false;
+    }
+    return true;
+}
+
+// sparse indices, or a stride that is no multiple of four: the vertices the draw reads, copied in draw order or in
+// range order, each with its tail and padded to a dword stride, which is returned
+uint32_t CopyVertices(const State& s, const DrawRange& d, bool dense, uint32_t address, uint32_t stride, uint32_t tail,
+                      std::vector<uint8_t>& g) {
+    const uint8_t* data = static_cast<const uint8_t*>(kernel::HostPtr(address));
+    uint32_t whole = (stride + tail + kStrideAlign - 1) / kStrideAlign * kStrideAlign;
+    uint32_t n = dense ? d.span : d.count;
+    g.assign(size_t(n) * whole, 0);
+    for (uint32_t i = 0; i < n; i++) {
+        uint64_t at = uint64_t(dense ? d.first_vertex + i : DrawVertex(s, d, i)) * stride;
+        bool mapped = !tail || TailMapped(address + at + stride, tail);
+        std::memcpy(&g[size_t(i) * whole], data + at, mapped ? stride + tail : stride);
+    }
+    return whole;
 }
 
 // returns the buffer slot the stream got
-int AddRawBuffer(const State& s, const VertexShader& layout, const VertexShader::Input& in, const DrawRange& d,
-                 bool dense, Assembled& out) {
+int AddRawBuffer(const State& s, const Inputs& inputs, const VertexShader::Input& in, const DrawRange& d, bool dense,
+                 Assembled& out) {
     using namespace kernel;
-    const auto& st = s.streams[size_t(in.stream)];
-    uint32_t stride = StrideOf(s, layout, in);
-    const uint8_t* data = static_cast<const uint8_t*>(HostPtr(mem::VirtualFromPhysical(R32(st.vb + kResData))));
-    int slot = int(out.buffer_count);
-    if (stride % kStrideAlign) {
-        uint32_t padded = (stride + kStrideAlign - 1) / kStrideAlign * kStrideAlign, n = dense ? d.span : d.count;
-        auto& g = out.gathered[out.buffer_count];
-        g.resize(size_t(n) * padded);
-        for (uint32_t i = 0; i < n; i++) {
-            uint32_t v = dense ? d.first_vertex + i : DrawVertex(s, d, i);
-            std::memcpy(&g[size_t(i) * padded], data + size_t(v) * stride, stride);
-        }
-        out.buffers[out.buffer_count++] = {g.data(), n * padded, padded};
-    } else if (dense) {
-        out.buffers[out.buffer_count++] = {data + size_t(d.first_vertex) * stride, d.span * stride, stride};
-    } else {
-        auto& g = out.gathered[out.buffer_count];
-        GatherVertices(s, d, data, stride, g);
-        out.buffers[out.buffer_count++] = {g.data(), d.count * stride, stride};
+    uint32_t address = mem::VirtualFromPhysical(R32(s.streams[size_t(in.stream)].vb + kResData));
+    uint32_t stride = StrideOf(s, inputs.layout, in);
+    uint32_t tail = StreamTail(inputs, in.stream, stride);
+    int slot = int(out.buffer_count++);
+    auto& g = out.gathered[size_t(slot)];
+    if (!dense || stride % kStrideAlign) {
+        uint32_t whole = CopyVertices(s, d, dense, address, stride, tail, g);
+        out.buffers[size_t(slot)] = {g.data(), uint32_t(g.size()), whole};
+        return slot;
     }
+    uint64_t first = uint64_t(d.first_vertex) * stride;
+    uint32_t bytes = d.span * stride;
+    const uint8_t* data = static_cast<const uint8_t*>(HostPtr(address)) + first;
+    if (tail && !TailMapped(address + first + bytes, tail)) {  // nothing there to read on into: zeros
+        g.assign(size_t(bytes) + tail, 0);
+        std::memcpy(g.data(), data, bytes);
+        data = g.data();
+    }
+    out.buffers[size_t(slot)] = {data, bytes + tail, stride};
     return slot;
 }
 
@@ -368,7 +395,7 @@ bool AssembleRaw(const State& s, const Inputs& inputs, const DrawRange& d, Assem
         int reg = inputs.regs[k];
         const auto& in = inputs.layout.inputs[size_t(reg)];
         if (slot[in.stream] < 0) {
-            slot[in.stream] = AddRawBuffer(s, inputs.layout, in, d, dense, out);
+            slot[in.stream] = AddRawBuffer(s, inputs, in, d, dense, out);
         }
         HostElement he = HostFormat(in.type);
         out.elements[size_t(reg)] = {he.format, uint8_t(slot[in.stream]), uint16_t(in.offset)};
